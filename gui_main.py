@@ -16,8 +16,8 @@ from main import (
     FRAME_WIDTH, FRAME_HEIGHT
 )
 
-# 导入电流传感器API
-from current_sensor import initialize_current_sensor, get_current_sensor
+# 导入INA219电流传感器驱动
+from INA219.ina219_driver import INA219Monitor
 
 class MeasurementGUI:
     def __init__(self, root):
@@ -45,7 +45,7 @@ class MeasurementGUI:
         self.current_power = 0.0  # 功率 (W)
         self.max_power = 0.0  # 最大功率 (W)
         self.power_monitoring = False
-        self.current_sensor = None
+        self.ina219_monitor = None  # INA219监控实例
         
         self.setup_ui()
         self.initialize_current_sensor()
@@ -263,16 +263,20 @@ class MeasurementGUI:
         
         
     def initialize_current_sensor(self):
-        """初始化电流传感器"""
+        """初始化INA219电流传感器"""
         try:
-            self.current_sensor = initialize_current_sensor("ACS712")
-            if self.current_sensor and self.current_sensor.is_sensor_connected():
-                print("电流传感器初始化成功")
-            else:
-                print("电流传感器初始化失败，使用模拟数据")
+            # 初始化INA219监控器
+            self.ina219_monitor = INA219Monitor(shunt_ohms=0.050, busnum=6, address=0x40)
+            print("INA219电流传感器初始化成功")
+
+            # 启动低功耗模式监控
+            self.ina219_monitor.start_monitoring(low_power=True)
+            print("INA219监控已启动（低功耗模式）")
+
         except Exception as e:
-            print(f"电流传感器初始化错误: {e}")
-            self.current_sensor = None
+            print(f"INA219传感器初始化错误: {e}")
+            print("将使用模拟数据")
+            self.ina219_monitor = None
         
     def start_camera(self):
         """启动摄像头"""
@@ -442,41 +446,76 @@ class MeasurementGUI:
         power_thread.start()
         
     def power_monitoring_loop(self):
-        """电流功率监测循环"""
+        """INA219电流功率监测循环"""
         while self.power_monitoring:
             try:
-                # 使用真实的电流检测API接口
-                current_si = self.get_current_measurement()
-                power = current_si * 5.0  # P = U * I, U = 5V
-                
+                # 获取INA219测量数据
+                current_si = self.get_current_measurement()  # A
+
+                # 优先使用INA219直接测量的功率，否则计算功率
+                ina219_power = self.get_ina219_power()  # W
+                if ina219_power is not None:
+                    power = ina219_power
+                else:
+                    # 备用计算：使用测量的电压和电流
+                    voltage = self.get_ina219_voltage()
+                    if voltage is not None:
+                        power = current_si * voltage  # P = U * I
+                    else:
+                        power = current_si * 5.0  # 备用：假设5V供电
+
                 self.current_SI = current_si
                 self.current_power = power
-                
+
                 # 更新最大功率
                 if power > self.max_power:
                     self.max_power = power
-                
+
                 # 更新UI显示
                 self.root.after(0, self.update_power_display)
-                
-                time.sleep(0.1)  # 10Hz更新频率
-                
+
+                time.sleep(0.5)  # 2Hz更新频率，与INA219监控同步
+
             except Exception as e:
-                print(f"功率监测错误: {e}")
+                print(f"INA219功率监测错误: {e}")
                 time.sleep(1)
                 
     def get_current_measurement(self):
-        """获取电流测量值 - API接口"""
+        """获取电流测量值 - INA219接口"""
         try:
-            if self.current_sensor and self.current_sensor.is_sensor_connected():
-                # 使用真实传感器
-                return self.current_sensor.read_current()
+            if self.ina219_monitor:
+                # 使用INA219传感器
+                current_ma = self.ina219_monitor.get_current()  # 获取mA
+                return current_ma / 1000.0  # 转换为A
             else:
                 # 使用模拟数据
                 return self._get_simulated_current()
         except Exception as e:
-            print(f"电流读取错误: {e}")
+            print(f"INA219电流读取错误: {e}")
             return self._get_simulated_current()
+
+    def get_ina219_power(self):
+        """获取INA219直接测量的功率值"""
+        try:
+            if self.ina219_monitor:
+                power_mw = self.ina219_monitor.get_power()  # 获取mW
+                return power_mw / 1000.0  # 转换为W
+            else:
+                return None
+        except Exception as e:
+            print(f"INA219功率读取错误: {e}")
+            return None
+
+    def get_ina219_voltage(self):
+        """获取INA219测量的电压值"""
+        try:
+            if self.ina219_monitor:
+                return self.ina219_monitor.get_voltage()  # 获取V
+            else:
+                return None
+        except Exception as e:
+            print(f"INA219电压读取错误: {e}")
+            return None
             
     def _get_simulated_current(self):
         """获取模拟电流数据"""
@@ -503,10 +542,11 @@ class MeasurementGUI:
         
         if self.cap:
             self.cap.release()
-            
-        if self.current_sensor:
-            self.current_sensor.disconnect()
-            
+
+        if self.ina219_monitor:
+            self.ina219_monitor.stop_monitoring()
+            print("INA219监控已停止")
+
         cv2.destroyAllWindows()
         
     def on_closing(self):

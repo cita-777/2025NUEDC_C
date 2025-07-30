@@ -1,29 +1,29 @@
 @echo off
-echo å¯åŠ¨åŸºäºŽå•ç›®è§†è§‰çš„ç›®æ ‡ç‰©æµ‹é‡è£…ç½®GUI
+echo Æô¶¯»ùÓÚµ¥Ä¿ÊÓ¾õµÄÄ¿±êÎï²âÁ¿×°ÖÃGUI
 echo ==========================================
 
-REM æ£€æŸ¥PythonçŽ¯å¢ƒ
+REM ¼ì²éPython»·¾³
 python --version
 if %errorlevel% neq 0 (
-    echo é”™è¯¯: Pythonæœªå®‰è£…æˆ–æœªæ·»åŠ åˆ°PATH
+    echo ´íÎó: PythonÎ´°²×°»òÎ´Ìí¼Óµ½PATH
     pause
     exit /b 1
 )
 
-REM æ£€æŸ¥å¿…è¦çš„åº“
-echo æ£€æŸ¥ä¾èµ–åº“...
+REM ¼ì²é±ØÒªµÄ¿â
+echo ¼ì²éÒÀÀµ¿â...
 python -c "import cv2, numpy, tkinter, PIL" 2>nul
 if %errorlevel% neq 0 (
-    echo è­¦å‘Š: éƒ¨åˆ†ä¾èµ–åº“å¯èƒ½æœªå®‰è£…
-    echo æ­£åœ¨å°è¯•å®‰è£…å¿…è¦çš„åº“...
+    echo ¾¯¸æ: ²¿·ÖÒÀÀµ¿â¿ÉÄÜÎ´°²×°
+    echo ÕýÔÚ³¢ÊÔ°²×°±ØÒªµÄ¿â...
     pip install opencv-python numpy pillow pytesseract
 )
 
-REM å¯åŠ¨GUIç¨‹åº
-echo å¯åŠ¨GUIç•Œé¢...
+REM Æô¶¯GUI³ÌÐò
+echo Æô¶¯GUI½çÃæ...
 python gui_main.py
 
 if %errorlevel% neq 0 (
-    echo ç¨‹åºè¿è¡Œå‡ºé”™
+    echo ³ÌÐòÔËÐÐ³ö´í
     pause
 )
