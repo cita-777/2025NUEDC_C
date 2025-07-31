@@ -16,11 +16,11 @@ from tkinter import ttk, messagebox
 from PIL import Image, ImageTk
 
 # 导入测量功能模块
-from main import (
-    find_and_warp_target, task_basic_shapes, task_find_smallest_square, 
-    task_ocr_square, CAMERA_MATRIX, DIST_COEFFS, A4_PAPER_REAL_WIDTH_CM,
+from test import (
+    find_and_warp_target, task_basic_shapes, task_find_smallest_square_YOLO,
+    task_ocr_square_YOLO, CAMERA_MATRIX, DIST_COEFFS, A4_PAPER_REAL_WIDTH_CM,
     DISTANCE_CORRECTION_FACTOR, SIZE_CORRECTION_FACTOR, CAMERA_INDEX,
-    FRAME_WIDTH, FRAME_HEIGHT
+    FRAME_WIDTH, FRAME_HEIGHT, model
 )
 
 # 导入电流传感器驱动
@@ -95,6 +95,7 @@ class MeasurementGUI:
         
         # 测量状态
         self.measuring = False
+        self.measurement_start_time = None
         self.current_mode = None
         self.target_ocr_number = None
         
@@ -326,13 +327,19 @@ class MeasurementGUI:
     def _can_start_measurement(self):
         """检查是否可以开始测量"""
         if self.measuring:
-            messagebox.showwarning("测量中", "正在测量中，请等待...")
-            return False
+            # 检查是否超时（超过30秒）
+            if self.measurement_start_time and (time.time() - self.measurement_start_time) > 30:
+                print("检测到测量超时，强制复位状态")
+                self._force_reset_measurement_state()
+                return True
+            else:
+                messagebox.showwarning("测量中", "正在测量中，请等待...")
+                return False
 
         if self.current_frame is None:
             messagebox.showerror("摄像头错误", "摄像头未准备就绪")
             return False
-            
+
         return True
         
     def _set_measurement_mode(self, mode):
@@ -355,8 +362,18 @@ class MeasurementGUI:
     def _start_measurement_thread(self):
         """启动测量线程"""
         self.measuring = True
+        self.measurement_start_time = time.time()
+        # 清除之前的测量结果显示
+        self._clear_measurement_results()
         measurement_thread = threading.Thread(target=self._perform_measurement, daemon=True)
         measurement_thread.start()
+
+    def _clear_measurement_results(self):
+        """清除测量结果显示"""
+        self.distance_label.config(text="-- cm")
+        self.size_label.config(text="-- cm")
+        self.type_label.config(text="--")
+        self.time_label.config(text="--")
 
     def start_measurement(self):
         """开始测量（兼容旧接口）"""
@@ -385,8 +402,8 @@ class MeasurementGUI:
             
             label = tk.Label(
                 frame, text=default_text, font=('Arial', 9),
-                bg=Config.COLORS['white'], relief=tk.SUNKEN, 
-                width=7, anchor='center'
+                bg=Config.COLORS['white'], relief=tk.SUNKEN,
+                width=12, anchor='center'
             )
             label.pack(side=tk.LEFT, padx=1)
             setattr(self, attr_name, label)
@@ -411,8 +428,8 @@ class MeasurementGUI:
             
             label = tk.Label(
                 frame, text=default_text, font=('Arial', 9),
-                bg=Config.COLORS['white'], relief=tk.SUNKEN, 
-                width=7, anchor='center'
+                bg=Config.COLORS['white'], relief=tk.SUNKEN,
+                width=10, anchor='center'
             )
             label.pack(side=tk.LEFT, padx=1)
             setattr(self, attr_name, label)
@@ -459,6 +476,7 @@ class MeasurementGUI:
         
     def _configure_camera(self):
         """配置摄像头参数"""
+        # 恢复原始配置，避免摄像头黑屏
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
         
@@ -486,13 +504,15 @@ class MeasurementGUI:
             try:
                 ret, frame = self.cap.read()
                 if ret:
-                    display_frame = cv2.resize(frame, Config.CANVAS_SIZE)
-                    self.current_frame = frame  # 保存原始尺寸用于测量
-                    
+                    self.current_frame = frame  # 总是保存原始尺寸用于测量
+
+                    # 只在队列不满时处理显示帧，避免积压
                     if not self.frame_queue.full():
+                        display_frame = cv2.resize(frame, Config.CANVAS_SIZE)
                         self.frame_queue.put(display_frame)
-                        
-                time.sleep(1.0 / Config.FPS)
+
+                # 适度减少延时，但保持稳定
+                time.sleep(1.0 / 60)  # 60fps上限，比较安全
             except Exception as e:
                 print(f"摄像头读取错误: {e}")
                 break
@@ -501,26 +521,33 @@ class MeasurementGUI:
         """更新摄像头显示"""
         if not self.camera_running:
             return
-            
+
         try:
-            if not self.frame_queue.empty():
-                frame = self.frame_queue.get()
-                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            # 清空队列中的旧帧，只显示最新的帧
+            latest_frame = None
+            while not self.frame_queue.empty():
+                try:
+                    latest_frame = self.frame_queue.get_nowait()
+                except:
+                    break
+
+            if latest_frame is not None:
+                frame_rgb = cv2.cvtColor(latest_frame, cv2.COLOR_BGR2RGB)
                 image = Image.fromarray(frame_rgb)
                 photo = ImageTk.PhotoImage(image)
-                
+
                 self.camera_canvas.delete("all")
                 center_x, center_y = Config.CANVAS_SIZE[0] // 2, Config.CANVAS_SIZE[1] // 2
                 self.camera_canvas.create_image(center_x, center_y, image=photo, anchor=tk.CENTER)
                 self.camera_canvas.image = photo  # 保持引用
-                
+
         except Exception as e:
             self._handle_display_error(e)
-            
-        # 继续更新
+
+        # 继续更新，使用适中的刷新率
         try:
             if self.camera_running:
-                self.root.after(Config.FRAME_RATE_MS, self._update_camera_display)
+                self.root.after(33, self._update_camera_display)  # ~30fps显示更新，更稳定
         except:
             pass
             
@@ -542,34 +569,44 @@ class MeasurementGUI:
         try:
             start_time = time.time()
             self.root.after(0, lambda: self.status_label.config(text="正在测量..."))
-            
+
             frame = self.current_frame.copy()
-            
+
             # 执行透视校正和目标检测
             warped, pixel_width, vertices = find_and_warp_target(
                 frame, CAMERA_MATRIX, DIST_COEFFS
             )
-            
+
             if warped is None:
                 self.root.after(0, self._measurement_failed, "未能检测到A4纸目标")
                 return
-                
+
             # 计算距离
             distance = self._calculate_distance(pixel_width)
-            
+
             # 执行相应的测量任务
             result = self._execute_measurement_task(warped)
-            
+
             measurement_time = time.time() - start_time
-            
-            if result:
+
+            # 检查是否有错误
+            if isinstance(result, dict) and 'error' in result:
+                self.root.after(0, self._measurement_failed, result['error'])
+            elif result:
                 final_size = result['size_cm'] * SIZE_CORRECTION_FACTOR
                 self.root.after(0, self._measurement_success, distance, final_size, result, measurement_time)
             else:
                 self.root.after(0, self._measurement_failed, "未能识别目标物")
-                
+
         except Exception as e:
             self.root.after(0, self._measurement_failed, f"测量错误: {str(e)}")
+        finally:
+            # 测量完成后切换回预览分辨率
+            self._switch_to_preview_resolution()
+            # 确保在任何情况下都能复位测量状态
+            # 注意：这里不能直接设置，因为成功/失败处理函数会设置状态
+            # 只有在异常情况下才需要手动复位
+            pass
             
     def _calculate_distance(self, pixel_width):
         """计算距离"""
@@ -581,18 +618,26 @@ class MeasurementGUI:
         if self.current_mode == 'basic':
             result, _ = task_basic_shapes(warped)
         elif self.current_mode == 'smallest_square':
-            result, _ = task_find_smallest_square(warped)
+            if model is not None:
+                result, _ = task_find_smallest_square_YOLO(warped, model)
+            else:
+                # 返回错误信息而不是直接调用UI更新
+                return {'error': "YOLO模型未加载，无法执行最小正方形检测"}
         elif self.current_mode == 'ocr':
             if self.target_ocr_number is not None:
-                result, _ = task_ocr_square(warped, self.target_ocr_number)
+                if model is not None:
+                    result, _ = task_ocr_square_YOLO(warped, model, self.target_ocr_number)
+                else:
+                    # 返回错误信息而不是直接调用UI更新
+                    return {'error': "YOLO模型未加载，无法执行OCR识别"}
             else:
-                self.root.after(0, self._measurement_failed, "OCR目标数字未设置")
-                return None
+                # 返回错误信息而不是直接调用UI更新
+                return {'error': "OCR目标数字未设置"}
         elif self.current_mode == 'rotation':
             result, _ = task_basic_shapes(warped)
         else:
             result = None
-            
+
         return result
 
     def _measurement_success(self, distance, size, result, measurement_time):
@@ -606,7 +651,8 @@ class MeasurementGUI:
         self.status_label.config(text=f"测量完成 ({current_time})")
         
         self.measuring = False
-        
+        self.measurement_start_time = None
+
         if measurement_time > 5.0:
             messagebox.showwarning("测量时间", f"测量时间 {measurement_time:.2f}s 超过5秒要求")
             
@@ -615,6 +661,14 @@ class MeasurementGUI:
         self.status_label.config(text=f"测量失败: {error_msg}")
         messagebox.showerror("测量失败", error_msg)
         self.measuring = False
+        self.measurement_start_time = None
+
+    def _force_reset_measurement_state(self):
+        """强制复位测量状态 - 用于异常情况"""
+        self.measuring = False
+        self.measurement_start_time = None
+        self.status_label.config(text="就绪")
+        print("测量状态已强制复位")
     def _start_power_monitoring(self):
         """启动电流功率监测"""
         self.power_monitoring = True

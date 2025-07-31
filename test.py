@@ -4,7 +4,14 @@ import time
 import pytesseract 
 import math
 from itertools import combinations
-from ultralytics import YOLO
+# 尝试导入YOLO，如果失败则设为None
+try:
+    from ultralytics import YOLO
+    YOLO_AVAILABLE = True
+except ImportError:
+    print("警告: ultralytics包未安装，YOLO功能将不可用")
+    YOLO = None
+    YOLO_AVAILABLE = False
 # ==============================================================================
 # --- 0. 辅助几何计算函数 ---
 # ==============================================================================
@@ -71,7 +78,21 @@ WARPED_IMAGE_WIDTH = 594
 WARPED_IMAGE_HEIGHT = 420
 DISTANCE_CORRECTION_FACTOR = 1.0
 SIZE_CORRECTION_FACTOR = 1.0
-model = YOLO("best.pt")
+
+# 调试模式控制 - GUI模式下应该关闭调试窗口
+DEBUG_MODE = False
+
+# 尝试加载YOLO模型，如果失败则设为None
+if YOLO_AVAILABLE:
+    try:
+        model = YOLO("best.pt")
+        print("YOLO模型加载成功")
+    except Exception as e:
+        print(f"YOLO模型加载失败: {e}")
+        model = None
+else:
+    model = None
+    print("YOLO不可用，模型设为None")
 # ==============================================================================
 # --- 2. AI分割重叠正方形 ---
 # ==============================================================================
@@ -163,7 +184,8 @@ def find_and_warp_target(frame, K, D):
     #binary_inv = cv2.morphologyEx(binary_inv, cv2.MORPH_CLOSE, kernel_final, iterations=1)
     
     
-    cv2.imshow("Debug: Binary for Outer Contour", cv2.resize(binary_inv, (960, 540)))
+    if DEBUG_MODE:
+        cv2.imshow("Debug: Binary for Outer Contour", cv2.resize(binary_inv, (960, 540)))
 
     # --- 查找轮廓，现在应该能找到黑框的外轮廓 ---
     contours, _ = cv2.findContours(binary_inv, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -204,7 +226,8 @@ def find_and_warp_target(frame, K, D):
             # 绘制调试信息
             cv2.drawContours(debug_frame, [target_contour], -1, (0, 255, 0), 5)
             
-            cv2.imshow("Debug: Black Frame Outer Detection", cv2.resize(debug_frame, (960, 540)))
+            if DEBUG_MODE:
+                cv2.imshow("Debug: Black Frame Outer Detection", cv2.resize(debug_frame, (960, 540)))
 
             # 透视变换
             sorted_vertices = order_points(target_contour.reshape(4, 2))
@@ -509,7 +532,8 @@ if __name__ == "__main__":
                     #result, debug_warped = task_ocr_square_robust(warped, target_ocr_number)
                     #if result: print(f"  > Found Target '{result['number']}', Size x: {result['size_cm'] * SIZE_CORRECTION_FACTOR:.2f} cm")
 
-                cv2.imshow("Warped Image (鸟瞰图)", debug_warped)
+                if DEBUG_MODE:
+                    cv2.imshow("Warped Image (鸟瞰图)", debug_warped)
                 
                 if not result:
                      print("  > !! 在A4纸内部未找到符合当前任务的目标物 !!")
@@ -518,7 +542,8 @@ if __name__ == "__main__":
 
         if key == 27: break
             
-        cv2.imshow("Live Feed", display_frame)
+        if DEBUG_MODE:
+            cv2.imshow("Live Feed", display_frame)
 
     cap.release()
     cv2.destroyAllWindows()

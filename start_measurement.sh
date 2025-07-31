@@ -12,7 +12,7 @@ cd /home/radxa/Desktop/NewC
 
 # 激活Python虚拟环境
 if [ -f ~/daily_env/bin/activate ]; then
-    source ~/daily_env/bin/activate
+    source ~/rknn/bin/activate
     echo "$(date): 已激活虚拟环境" >> /var/log/measurement_device.log
 else
     echo "$(date): 虚拟环境不存在，使用系统Python" >> /var/log/measurement_device.log
