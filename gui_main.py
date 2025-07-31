@@ -24,9 +24,9 @@ class MeasurementGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("基于单目视觉的目标物测量装置")
-        self.root.geometry("1024x550")  # 减少高度，从600到550
+        self.root.geometry("1024x600")  # 减少高度，从600到580
         self.root.configure(bg='#f0f0f0')
-        
+
         # 禁用窗口大小调整
         self.root.resizable(False, False)
         
@@ -55,96 +55,97 @@ class MeasurementGUI:
         
     def setup_ui(self):
         """设置用户界面"""
-        # 主框架布局 - 减少顶部padding，增加底部padding
+        # 主框架布局 - 进一步减少padding
         main_frame = tk.Frame(self.root, bg='#f0f0f0')
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=3, pady=(1, 8))  # 顶部1px，底部8px
-        
-        # 左侧：摄像头显示区域 (缩小尺寸)
-        left_frame = tk.Frame(main_frame, bg='#ffffff', relief=tk.RAISED, bd=2)
-        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 3))
-        
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=2, pady=(1, 2))  # 顶部1px，底部2px
+
+        # 左侧：摄像头显示区域 (进一步缩小尺寸)
+        left_frame = tk.Frame(main_frame, bg='#ffffff', relief=tk.RAISED, bd=1)
+        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 2))
+
         # 摄像头标题
-        camera_title = tk.Label(left_frame, text="摄像头实时显示", font=('Arial', 11, 'bold'), 
+        camera_title = tk.Label(left_frame, text="摄像头实时显示", font=('Arial', 10, 'bold'),
                                bg='#ffffff', fg='#333333')
-        camera_title.pack(pady=1)  # 减少padding
-        
+        camera_title.pack(pady=(2, 0))  # 顶部2px，底部0px
+
         # 摄像头显示画布 (进一步缩小尺寸)
-        self.camera_canvas = tk.Canvas(left_frame, width=450, height=320, bg='#000000')  # 从480x360缩小到450x320
-        self.camera_canvas.pack(pady=1)  # 减少padding
-        
+        self.camera_canvas = tk.Canvas(left_frame, width=420, height=300, bg='#000000')  # 从450x320缩小到420x300
+        self.camera_canvas.pack(pady=(0, 1))  # 顶部0px，底部1px
+
         # 摄像头状态
-        self.camera_status_label = tk.Label(left_frame, text="摄像头状态: 正在启动...", 
-                                           font=('Arial', 9), bg='#ffffff', fg='#666666')
-        self.camera_status_label.pack()
+        self.camera_status_label = tk.Label(left_frame, text="摄像头状态: 正在启动...",
+                                           font=('Arial', 8), bg='#ffffff', fg='#666666')
+        self.camera_status_label.pack(pady=(0, 2))
         
-        # 右侧：控制面板 (增加宽度)
-        right_frame = tk.Frame(main_frame, bg='#f0f0f0', width=520)
-        right_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=(3, 0))
+        # 右侧：控制面板 (优化宽度)
+        right_frame = tk.Frame(main_frame, bg='#f0f0f0', width=540)
+        right_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=(2, 0))
         right_frame.pack_propagate(False)
-        
+
         # 创建上下分割的布局
         # 上半部分：一键测量按钮区域
         top_section = tk.Frame(right_frame, bg='#f0f0f0')
-        top_section.pack(fill=tk.X, padx=3, pady=2)  # 减少padding
-        
+        top_section.pack(fill=tk.X, padx=2, pady=1)  # 进一步减少padding
+
         # 标题
-        title_label = tk.Label(top_section, text="一键测量装置", font=('Arial', 13, 'bold'), 
+        title_label = tk.Label(top_section, text="一键测量装置", font=('Arial', 12, 'bold'),
                               bg='#f0f0f0', fg='#333333')
-        title_label.pack(pady=2)  # 减少padding
+        title_label.pack(pady=1)  # 进一步减少padding
         
         # 一键测量按钮网格 (2x2)
         buttons_frame = tk.Frame(top_section, bg='#f0f0f0')
-        buttons_frame.pack(pady=2)  # 减少padding
+        buttons_frame.pack(pady=1)  # 进一步减少padding
 
         self.setup_one_click_buttons(buttons_frame)
 
         # OCR数字识别按钮区域
         ocr_frame = tk.Frame(top_section, bg='#f0f0f0')
-        ocr_frame.pack(pady=2)  # 减少padding
+        ocr_frame.pack(pady=1)  # 进一步减少padding
 
         # OCR标题
-        ocr_title = tk.Label(ocr_frame, text="OCR数字识别 (一键识别)", font=('Arial', 9, 'bold'), bg='#f0f0f0')
-        ocr_title.pack(pady=1)  # 减少padding
+        ocr_title = tk.Label(ocr_frame, text="OCR数字识别 (一键识别)", font=('Arial', 8, 'bold'), bg='#f0f0f0')
+        ocr_title.pack(pady=(1, 0))  # 顶部1px，底部0px
 
         # OCR数字按钮网格 (2行5列，0-9)
         ocr_buttons_frame = tk.Frame(ocr_frame, bg='#f0f0f0')
-        ocr_buttons_frame.pack(pady=1)  # 减少padding
+        ocr_buttons_frame.pack(pady=(0, 1))  # 顶部0px，底部1px
 
         self.setup_ocr_number_buttons(ocr_buttons_frame)
 
         # 当前模式显示
         mode_frame = tk.Frame(top_section, bg='#f0f0f0')
-        mode_frame.pack(pady=2)  # 减少padding
+        mode_frame.pack(pady=1)  # 进一步减少padding
 
-        self.current_mode_label = tk.Label(mode_frame, text="当前模式: 未选择", font=('Arial', 9, 'bold'),
+        self.current_mode_label = tk.Label(mode_frame, text="当前模式: 未选择", font=('Arial', 8, 'bold'),
                                           bg='#f0f0f0', fg='#333333')
         self.current_mode_label.pack()
 
         # 下半部分：结果显示和电流监测 (并排显示)
         bottom_section = tk.Frame(right_frame, bg='#f0f0f0')
-        bottom_section.pack(fill=tk.BOTH, expand=True, padx=3, pady=2)  # 减少padding
-        
+        bottom_section.pack(fill=tk.BOTH, expand=True, padx=2, pady=1)  # 进一步减少padding
+
         # 左列：测量结果
-        result_frame = tk.LabelFrame(bottom_section, text="测量结果", font=('Arial', 11, 'bold'),
-                                    bg='#f0f0f0', fg='#333333', padx=5, pady=5)
-        result_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 2))
-        
+        result_frame = tk.LabelFrame(bottom_section, text="测量结果", font=('Arial', 10, 'bold'),
+                                    bg='#f0f0f0', fg='#333333', padx=3, pady=2)
+        result_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 1))
+
         self.setup_result_display(result_frame)
-        
+
         # 右列：电流功率监测
-        power_frame = tk.LabelFrame(bottom_section, text="电流功率", font=('Arial', 11, 'bold'),
-                                   bg='#f0f0f0', fg='#333333', padx=5, pady=5)
-        power_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(2, 0))
-        
+        power_frame = tk.LabelFrame(bottom_section, text="电流功率", font=('Arial', 10, 'bold'),
+                                   bg='#f0f0f0', fg='#333333', padx=3, pady=2)
+        power_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(1, 0))
+
         self.setup_power_display(power_frame)
-        
-        # 状态栏 - 减少padding，避免被系统状态栏遮挡
-        status_frame = tk.Frame(right_frame, bg='#f0f0f0')
-        status_frame.pack(fill=tk.X, padx=3, pady=(1, 0))  # 顶部1px，底部0px
-        
-        self.status_label = tk.Label(status_frame, text="就绪 - 选择测量模式并一键启动", font=('Arial', 8), 
+
+        # 状态栏 - 进一步减少padding，确保不被遮挡
+        status_frame = tk.Frame(right_frame, bg='#f0f0f0', height=20)
+        status_frame.pack(fill=tk.X, padx=2, pady=(0, 1))  # 顶部0px，底部1px
+        status_frame.pack_propagate(False)
+
+        self.status_label = tk.Label(status_frame, text="就绪 - 选择测量模式并一键启动", font=('Arial', 8),
                                     bg='#f0f0f0', fg='#666666')
-        self.status_label.pack()
+        self.status_label.pack(pady=1)
         
     def setup_one_click_buttons(self, parent):
         """设置一键测量按钮"""
@@ -156,19 +157,19 @@ class MeasurementGUI:
         ]
 
         for i, (text, mode, color) in enumerate(buttons):
-            btn = tk.Button(parent, text=text, font=('Arial', 9, 'bold'),
+            btn = tk.Button(parent, text=text, font=('Arial', 8, 'bold'),
                            bg=color, fg='white', width=12, height=2,
                            command=lambda m=mode: self.one_click_measurement(m),
-                           relief=tk.RAISED, bd=2)
-            btn.grid(row=i//2, column=i%2, padx=2, pady=2, sticky='ew')
+                           relief=tk.RAISED, bd=1)
+            btn.grid(row=i//2, column=i%2, padx=1, pady=1, sticky='ew')
 
     def setup_ocr_number_buttons(self, parent):
         """设置OCR数字识别按钮 (0-9)"""
         for i in range(10):
-            btn = tk.Button(parent, text=str(i), font=('Arial', 10, 'bold'),
-                           bg="#9C27B0", fg='white', width=4, height=2,
+            btn = tk.Button(parent, text=str(i), font=('Arial', 8, 'bold'),
+                           bg="#9C27B0", fg='white', width=3, height=1,
                            command=lambda num=i: self.ocr_number_measurement(num),
-                           relief=tk.RAISED, bd=2)
+                           relief=tk.RAISED, bd=1)
             btn.grid(row=i//5, column=i%5, padx=1, pady=1, sticky='ew')
 
         # 配置网格权重，让按钮均匀分布
@@ -234,75 +235,75 @@ class MeasurementGUI:
         """设置测量结果显示"""
         # 距离D显示
         distance_frame = tk.Frame(parent, bg='#f0f0f0')
-        distance_frame.pack(fill=tk.X, pady=1)
-        
-        tk.Label(distance_frame, text="距离D:", font=('Arial', 10, 'bold'), 
-                bg='#f0f0f0', width=6, anchor='w').pack(side=tk.LEFT)
-        self.distance_label = tk.Label(distance_frame, text="-- cm", font=('Arial', 10), 
-                                      bg='#ffffff', relief=tk.SUNKEN, width=8, anchor='center')
-        self.distance_label.pack(side=tk.LEFT, padx=2)
-        
+        distance_frame.pack(fill=tk.X, pady=(0, 1))
+
+        tk.Label(distance_frame, text="距离D:", font=('Arial', 9, 'bold'),
+                bg='#f0f0f0', width=5, anchor='w').pack(side=tk.LEFT)
+        self.distance_label = tk.Label(distance_frame, text="-- cm", font=('Arial', 9),
+                                      bg='#ffffff', relief=tk.SUNKEN, width=7, anchor='center')
+        self.distance_label.pack(side=tk.LEFT, padx=1)
+
         # 尺寸x显示
         size_frame = tk.Frame(parent, bg='#f0f0f0')
-        size_frame.pack(fill=tk.X, pady=1)
-        
-        tk.Label(size_frame, text="尺寸x:", font=('Arial', 10, 'bold'), 
-                bg='#f0f0f0', width=6, anchor='w').pack(side=tk.LEFT)
-        self.size_label = tk.Label(size_frame, text="-- cm", font=('Arial', 10), 
-                                  bg='#ffffff', relief=tk.SUNKEN, width=8, anchor='center')
-        self.size_label.pack(side=tk.LEFT, padx=2)
-        
+        size_frame.pack(fill=tk.X, pady=(0, 1))
+
+        tk.Label(size_frame, text="尺寸x:", font=('Arial', 9, 'bold'),
+                bg='#f0f0f0', width=5, anchor='w').pack(side=tk.LEFT)
+        self.size_label = tk.Label(size_frame, text="-- cm", font=('Arial', 9),
+                                  bg='#ffffff', relief=tk.SUNKEN, width=7, anchor='center')
+        self.size_label.pack(side=tk.LEFT, padx=1)
+
         # 目标类型显示
         type_frame = tk.Frame(parent, bg='#f0f0f0')
-        type_frame.pack(fill=tk.X, pady=1)
-        
-        tk.Label(type_frame, text="类型:", font=('Arial', 10, 'bold'), 
-                bg='#f0f0f0', width=6, anchor='w').pack(side=tk.LEFT)
-        self.type_label = tk.Label(type_frame, text="--", font=('Arial', 10), 
-                                  bg='#ffffff', relief=tk.SUNKEN, width=8, anchor='center')
-        self.type_label.pack(side=tk.LEFT, padx=2)
-        
+        type_frame.pack(fill=tk.X, pady=(0, 1))
+
+        tk.Label(type_frame, text="类型:", font=('Arial', 9, 'bold'),
+                bg='#f0f0f0', width=5, anchor='w').pack(side=tk.LEFT)
+        self.type_label = tk.Label(type_frame, text="--", font=('Arial', 9),
+                                  bg='#ffffff', relief=tk.SUNKEN, width=7, anchor='center')
+        self.type_label.pack(side=tk.LEFT, padx=1)
+
         # 测量时间显示
         time_frame = tk.Frame(parent, bg='#f0f0f0')
-        time_frame.pack(fill=tk.X, pady=1)
-        
-        tk.Label(time_frame, text="时间:", font=('Arial', 9), 
-                bg='#f0f0f0', width=6, anchor='w').pack(side=tk.LEFT)
-        self.time_label = tk.Label(time_frame, text="--", font=('Arial', 9), 
-                                  bg='#ffffff', relief=tk.SUNKEN, width=8, anchor='center')
-        self.time_label.pack(side=tk.LEFT, padx=2)
+        time_frame.pack(fill=tk.X, pady=(0, 1))
+
+        tk.Label(time_frame, text="时间:", font=('Arial', 8),
+                bg='#f0f0f0', width=5, anchor='w').pack(side=tk.LEFT)
+        self.time_label = tk.Label(time_frame, text="--", font=('Arial', 8),
+                                  bg='#ffffff', relief=tk.SUNKEN, width=7, anchor='center')
+        self.time_label.pack(side=tk.LEFT, padx=1)
         
     def setup_power_display(self, parent):
         """设置电流功率显示"""
         # 电流显示
         current_frame = tk.Frame(parent, bg='#f0f0f0')
-        current_frame.pack(fill=tk.X, pady=1)
-        
-        tk.Label(current_frame, text="电流SI:", font=('Arial', 10, 'bold'), 
-                bg='#f0f0f0', width=6, anchor='w').pack(side=tk.LEFT)
-        self.current_label = tk.Label(current_frame, text="0.00A", font=('Arial', 10), 
-                                     bg='#ffffff', relief=tk.SUNKEN, width=8, anchor='center')
-        self.current_label.pack(side=tk.LEFT, padx=2)
-        
+        current_frame.pack(fill=tk.X, pady=(0, 1))
+
+        tk.Label(current_frame, text="电流SI:", font=('Arial', 9, 'bold'),
+                bg='#f0f0f0', width=5, anchor='w').pack(side=tk.LEFT)
+        self.current_label = tk.Label(current_frame, text="0.00A", font=('Arial', 9),
+                                     bg='#ffffff', relief=tk.SUNKEN, width=7, anchor='center')
+        self.current_label.pack(side=tk.LEFT, padx=1)
+
         # 功率显示
         power_frame = tk.Frame(parent, bg='#f0f0f0')
-        power_frame.pack(fill=tk.X, pady=1)
-        
-        tk.Label(power_frame, text="功率P:", font=('Arial', 10, 'bold'), 
-                bg='#f0f0f0', width=6, anchor='w').pack(side=tk.LEFT)
-        self.power_label = tk.Label(power_frame, text="0.00W", font=('Arial', 10), 
-                                   bg='#ffffff', relief=tk.SUNKEN, width=8, anchor='center')
-        self.power_label.pack(side=tk.LEFT, padx=2)
-        
+        power_frame.pack(fill=tk.X, pady=(0, 1))
+
+        tk.Label(power_frame, text="功率P:", font=('Arial', 9, 'bold'),
+                bg='#f0f0f0', width=5, anchor='w').pack(side=tk.LEFT)
+        self.power_label = tk.Label(power_frame, text="0.00W", font=('Arial', 9),
+                                   bg='#ffffff', relief=tk.SUNKEN, width=7, anchor='center')
+        self.power_label.pack(side=tk.LEFT, padx=1)
+
         # 最大功率显示
         max_power_frame = tk.Frame(parent, bg='#f0f0f0')
-        max_power_frame.pack(fill=tk.X, pady=1)
-        
-        tk.Label(max_power_frame, text="最大P:", font=('Arial', 10, 'bold'), 
-                bg='#f0f0f0', width=6, anchor='w').pack(side=tk.LEFT)
-        self.max_power_label = tk.Label(max_power_frame, text="0.00W", font=('Arial', 10), 
-                                       bg='#ffffff', relief=tk.SUNKEN, width=8, anchor='center')
-        self.max_power_label.pack(side=tk.LEFT, padx=2)
+        max_power_frame.pack(fill=tk.X, pady=(0, 1))
+
+        tk.Label(max_power_frame, text="最大P:", font=('Arial', 9, 'bold'),
+                bg='#f0f0f0', width=5, anchor='w').pack(side=tk.LEFT)
+        self.max_power_label = tk.Label(max_power_frame, text="0.00W", font=('Arial', 9),
+                                       bg='#ffffff', relief=tk.SUNKEN, width=7, anchor='center')
+        self.max_power_label.pack(side=tk.LEFT, padx=1)
         
         
     def initialize_current_sensor(self):
@@ -393,8 +394,8 @@ class MeasurementGUI:
             try:
                 ret, frame = self.cap.read()
                 if ret:
-                    # 缩放到显示尺寸 (调整为450x320)
-                    display_frame = cv2.resize(frame, (450, 320))
+                    # 缩放到显示尺寸 (调整为420x300)
+                    display_frame = cv2.resize(frame, (420, 300))
                     self.current_frame = frame  # 保存原始尺寸用于测量
                     
                     # 更新队列
@@ -425,7 +426,7 @@ class MeasurementGUI:
                 
                 # 更新画布 (调整中心位置)
                 self.camera_canvas.delete("all")
-                self.camera_canvas.create_image(225, 160, image=photo, anchor=tk.CENTER)  # 调整为450x320的中心
+                self.camera_canvas.create_image(210, 150, image=photo, anchor=tk.CENTER)  # 调整为420x300的中心
                 self.camera_canvas.image = photo  # 保持引用
                 
         except Exception as e:
