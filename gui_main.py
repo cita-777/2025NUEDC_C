@@ -93,18 +93,32 @@ class MeasurementGUI:
         
         # 一键测量按钮网格 (2x2)
         buttons_frame = tk.Frame(top_section, bg='#f0f0f0')
-        buttons_frame.pack(pady=10)
-        
+        buttons_frame.pack(pady=5)
+
         self.setup_one_click_buttons(buttons_frame)
-        
-        # OCR编号输入
+
+        # OCR数字识别按钮区域
         ocr_frame = tk.Frame(top_section, bg='#f0f0f0')
         ocr_frame.pack(pady=5)
-        tk.Label(ocr_frame, text="OCR编号:", font=('Arial', 10), bg='#f0f0f0').pack(side=tk.LEFT)
-        self.ocr_entry = tk.Entry(ocr_frame, width=5, font=('Arial', 12), justify='center')
-        self.ocr_entry.pack(side=tk.LEFT, padx=5)
-        self.ocr_entry.insert(0, "0")
-        
+
+        # OCR标题
+        ocr_title = tk.Label(ocr_frame, text="OCR数字识别 (一键识别)", font=('Arial', 10, 'bold'), bg='#f0f0f0')
+        ocr_title.pack(pady=2)
+
+        # OCR数字按钮网格 (2行5列，0-9)
+        ocr_buttons_frame = tk.Frame(ocr_frame, bg='#f0f0f0')
+        ocr_buttons_frame.pack(pady=2)
+
+        self.setup_ocr_number_buttons(ocr_buttons_frame)
+
+        # 当前模式显示
+        mode_frame = tk.Frame(top_section, bg='#f0f0f0')
+        mode_frame.pack(pady=3)
+
+        self.current_mode_label = tk.Label(mode_frame, text="当前模式: 未选择", font=('Arial', 10, 'bold'),
+                                          bg='#f0f0f0', fg='#333333')
+        self.current_mode_label.pack()
+
         # 下半部分：结果显示和电流监测 (并排显示)
         bottom_section = tk.Frame(right_frame, bg='#f0f0f0')
         bottom_section.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
@@ -133,56 +147,84 @@ class MeasurementGUI:
         
     def setup_one_click_buttons(self, parent):
         """设置一键测量按钮"""
-        # 按钮配置：文本、模式、颜色
+        # 按钮配置：文本、模式、颜色 (移除OCR按钮)
         buttons = [
             ("基本测量\n圆形/三角/正方", "basic", "#2196F3"),
             ("最小正方形\n发挥1-2", "smallest_square", "#FF9800"),
-            ("OCR识别\n发挥3", "ocr", "#9C27B0"),
             ("旋转测量\n发挥4", "rotation", "#607D8B")
         ]
-        
+
         for i, (text, mode, color) in enumerate(buttons):
-            btn = tk.Button(parent, text=text, font=('Arial', 10, 'bold'), 
-                           bg=color, fg='white', width=15, height=3,
+            btn = tk.Button(parent, text=text, font=('Arial', 9, 'bold'),
+                           bg=color, fg='white', width=12, height=2,
                            command=lambda m=mode: self.one_click_measurement(m),
                            relief=tk.RAISED, bd=2)
-            btn.grid(row=i//2, column=i%2, padx=3, pady=3, sticky='ew')
-            
-        # 配置网格权重
-        parent.grid_columnconfigure(0, weight=1)
-        parent.grid_columnconfigure(1, weight=1)
-        
-        # 当前模式显示
-        self.current_mode_label = tk.Label(parent, text="当前模式: 未选择", font=('Arial', 10, 'bold'),
-                                          bg='#f0f0f0', fg='#333333')
-        self.current_mode_label.grid(row=2, column=0, columnspan=2, pady=3)
+            btn.grid(row=i//2, column=i%2, padx=2, pady=2, sticky='ew')
+
+    def setup_ocr_number_buttons(self, parent):
+        """设置OCR数字识别按钮 (0-9)"""
+        for i in range(10):
+            btn = tk.Button(parent, text=str(i), font=('Arial', 10, 'bold'),
+                           bg="#9C27B0", fg='white', width=4, height=2,
+                           command=lambda num=i: self.ocr_number_measurement(num),
+                           relief=tk.RAISED, bd=2)
+            btn.grid(row=i//5, column=i%5, padx=1, pady=1, sticky='ew')
+
+        # 配置网格权重，让按钮均匀分布
+        for col in range(5):
+            parent.grid_columnconfigure(col, weight=1)
         
     def one_click_measurement(self, mode):
         """一键测量：选择模式并立即开始测量"""
         if self.measuring:
             messagebox.showwarning("测量中", "正在测量中，请等待...")
             return
-            
+
         if self.current_frame is None:
             messagebox.showerror("摄像头错误", "摄像头未准备就绪")
             return
-        
+
         # 设置模式
         self.current_mode = mode
+        self.target_ocr_number = None  # 清除OCR编号
         mode_names = {
             "basic": "基本测量",
-            "smallest_square": "最小正方形", 
-            "ocr": "OCR识别",
+            "smallest_square": "最小正方形",
             "rotation": "旋转测量"
         }
-        
+
         # 更新状态显示
         self.current_mode_label.config(text=f"当前模式: {mode_names.get(mode, mode)}")
         self.status_label.config(text=f"启动{mode_names.get(mode, mode)}...")
-        
+
         # 立即开始测量
         self.measuring = True
-        
+
+        # 在新线程中执行测量
+        measurement_thread = threading.Thread(target=self.perform_measurement, daemon=True)
+        measurement_thread.start()
+
+    def ocr_number_measurement(self, number):
+        """OCR数字识别测量：指定数字并立即开始测量"""
+        if self.measuring:
+            messagebox.showwarning("测量中", "正在测量中，请等待...")
+            return
+
+        if self.current_frame is None:
+            messagebox.showerror("摄像头错误", "摄像头未准备就绪")
+            return
+
+        # 设置OCR模式和目标数字
+        self.current_mode = "ocr"
+        self.target_ocr_number = str(number)
+
+        # 更新状态显示
+        self.current_mode_label.config(text=f"当前模式: OCR识别数字{number}")
+        self.status_label.config(text=f"启动OCR识别数字{number}...")
+
+        # 立即开始测量
+        self.measuring = True
+
         # 在新线程中执行测量
         measurement_thread = threading.Thread(target=self.perform_measurement, daemon=True)
         measurement_thread.start()
@@ -397,8 +439,11 @@ class MeasurementGUI:
             elif self.current_mode == 'smallest_square':
                 result, _ = task_find_smallest_square(warped)
             elif self.current_mode == 'ocr':
-                target_number = self.ocr_entry.get().strip()
-                result, _ = task_ocr_square(warped, target_number)
+                if self.target_ocr_number is not None:
+                    result, _ = task_ocr_square(warped, self.target_ocr_number)
+                else:
+                    self.root.after(0, self.measurement_failed, "OCR目标数字未设置")
+                    return
             elif self.current_mode == 'rotation':
                 # 旋转测量使用基本测量逻辑
                 result, _ = task_basic_shapes(warped)

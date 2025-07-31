@@ -36,9 +36,10 @@
 NewC/
 ├── main.py              # 原始测量算法核心
 ├── gui_main.py          # GUI主程序
-├── current_sensor.py    # 电流传感器API接口
 ├── start_gui.bat        # Windows启动脚本
 ├── README.md            # 项目说明文档
+├── INA219/              # INA219电流传感器驱动
+│   └── ina219_driver.py # INA219传感器接口实现
 └── prob/                # 题目相关文档
     ├── 2025_EDC_C题_基于单目视觉测量装置.md
     ├── 屏幕截图 2025-07-30 133046.png
@@ -89,31 +90,32 @@ python gui_main.py
 - 包括距离D、尺寸x、目标类型和测量时间
 - 电流功率数据会持续更新
 
-## 电流检测API接口
+## 电流检测系统
 
-### 接口说明
-`current_sensor.py` 提供了标准化的电流检测接口：
+### INA219传感器
+项目使用INA219数字电流传感器进行功耗监测：
 
 ```python
-from current_sensor import initialize_current_sensor, get_current_sensor
+from INA219.ina219_driver import INA219Monitor
 
-# 初始化传感器
-sensor = initialize_current_sensor("ACS712")
+# 初始化INA219监控器
+monitor = INA219Monitor(shunt_ohms=0.050, busnum=6, address=0x40)
 
-# 读取电流
-current = sensor.read_current()  # 返回电流值(A)
+# 启动监控
+monitor.start_monitoring(low_power=True)
 
-# 获取统计信息
-stats = sensor.get_measurement_stats()
+# 读取数据
+current_ma = monitor.get_current()  # 电流(mA)
+power_mw = monitor.get_power()      # 功率(mW)
+voltage_v = monitor.get_voltage()   # 电压(V)
 ```
 
-### 硬件适配
-目前支持的传感器类型：
-- ACS712 (霍尔效应电流传感器)
-- INA219 (数字电流传感器)
-- 自定义传感器
-
-实际使用时需要根据具体硬件修改 `_read_raw_sensor()` 方法。
+### 硬件配置
+- **传感器型号**: INA219
+- **分流电阻**: 50mΩ (0.050Ω)
+- **I2C地址**: 0x40
+- **总线编号**: 6 (树莓派等Linux系统)
+- **Windows系统**: 自动使用模拟数据
 
 ## 技术特点
 
@@ -199,9 +201,9 @@ WARPED_IMAGE_HEIGHT = 420  # 透视校正后图像高度
 3. 在模式选择按钮中添加新选项
 
 ### 适配新的电流传感器
-1. 修改 `current_sensor.py` 中的 `_read_raw_sensor()` 方法
+1. 修改 `INA219/ina219_driver.py` 中的传感器接口
 2. 添加传感器特定的初始化代码
-3. 更新校准算法
+3. 更新校准和配置参数
 
 ### 界面定制
 - 修改 `setup_ui()` 方法调整布局
