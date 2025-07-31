@@ -1,0 +1,23 @@
+[Unit]
+Description=基于单目视觉的目标物测量装置
+After=multi-user.target graphical.target
+Wants=graphical.target
+
+[Service]
+Type=simple
+User=radxa
+Group=radxa
+WorkingDirectory=/home/radxa/Desktop/NewC
+ExecStart=/home/radxa/Desktop/NewC/start_measurement.sh
+Restart=always
+RestartSec=10
+Environment=DISPLAY=:0
+Environment=HOME=/home/radxa
+Environment=XAUTHORITY=/home/radxa/.Xauthority
+
+# 标准输出和错误输出重定向到日志
+StandardOutput=append:/var/log/measurement_device.log
+StandardError=append:/var/log/measurement_device.log
+
+[Install]
+WantedBy=multi-user.target

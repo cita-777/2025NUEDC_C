@@ -7,6 +7,7 @@ import threading
 import time
 from datetime import datetime
 import queue
+import os
 
 # 导入原有的测量功能
 from main import (
@@ -23,7 +24,7 @@ class MeasurementGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("基于单目视觉的目标物测量装置")
-        self.root.geometry("1024x600")
+        self.root.geometry("1024x550")  # 减少高度，从600到550
         self.root.configure(bg='#f0f0f0')
         
         # 禁用窗口大小调整
@@ -54,22 +55,22 @@ class MeasurementGUI:
         
     def setup_ui(self):
         """设置用户界面"""
-        # 主框架布局
+        # 主框架布局 - 减少顶部padding，增加底部padding
         main_frame = tk.Frame(self.root, bg='#f0f0f0')
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=3, pady=3)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=3, pady=(1, 8))  # 顶部1px，底部8px
         
         # 左侧：摄像头显示区域 (缩小尺寸)
         left_frame = tk.Frame(main_frame, bg='#ffffff', relief=tk.RAISED, bd=2)
         left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 3))
         
         # 摄像头标题
-        camera_title = tk.Label(left_frame, text="摄像头实时显示", font=('Arial', 12, 'bold'), 
+        camera_title = tk.Label(left_frame, text="摄像头实时显示", font=('Arial', 11, 'bold'), 
                                bg='#ffffff', fg='#333333')
-        camera_title.pack(pady=2)
+        camera_title.pack(pady=1)  # 减少padding
         
-        # 摄像头显示画布 (缩小尺寸)
-        self.camera_canvas = tk.Canvas(left_frame, width=480, height=360, bg='#000000')
-        self.camera_canvas.pack(pady=2)
+        # 摄像头显示画布 (进一步缩小尺寸)
+        self.camera_canvas = tk.Canvas(left_frame, width=450, height=320, bg='#000000')  # 从480x360缩小到450x320
+        self.camera_canvas.pack(pady=1)  # 减少padding
         
         # 摄像头状态
         self.camera_status_label = tk.Label(left_frame, text="摄像头状态: 正在启动...", 
@@ -84,44 +85,44 @@ class MeasurementGUI:
         # 创建上下分割的布局
         # 上半部分：一键测量按钮区域
         top_section = tk.Frame(right_frame, bg='#f0f0f0')
-        top_section.pack(fill=tk.X, padx=5, pady=5)
+        top_section.pack(fill=tk.X, padx=3, pady=2)  # 减少padding
         
         # 标题
-        title_label = tk.Label(top_section, text="一键测量装置", font=('Arial', 14, 'bold'), 
+        title_label = tk.Label(top_section, text="一键测量装置", font=('Arial', 13, 'bold'), 
                               bg='#f0f0f0', fg='#333333')
-        title_label.pack(pady=5)
+        title_label.pack(pady=2)  # 减少padding
         
         # 一键测量按钮网格 (2x2)
         buttons_frame = tk.Frame(top_section, bg='#f0f0f0')
-        buttons_frame.pack(pady=5)
+        buttons_frame.pack(pady=2)  # 减少padding
 
         self.setup_one_click_buttons(buttons_frame)
 
         # OCR数字识别按钮区域
         ocr_frame = tk.Frame(top_section, bg='#f0f0f0')
-        ocr_frame.pack(pady=5)
+        ocr_frame.pack(pady=2)  # 减少padding
 
         # OCR标题
-        ocr_title = tk.Label(ocr_frame, text="OCR数字识别 (一键识别)", font=('Arial', 10, 'bold'), bg='#f0f0f0')
-        ocr_title.pack(pady=2)
+        ocr_title = tk.Label(ocr_frame, text="OCR数字识别 (一键识别)", font=('Arial', 9, 'bold'), bg='#f0f0f0')
+        ocr_title.pack(pady=1)  # 减少padding
 
         # OCR数字按钮网格 (2行5列，0-9)
         ocr_buttons_frame = tk.Frame(ocr_frame, bg='#f0f0f0')
-        ocr_buttons_frame.pack(pady=2)
+        ocr_buttons_frame.pack(pady=1)  # 减少padding
 
         self.setup_ocr_number_buttons(ocr_buttons_frame)
 
         # 当前模式显示
         mode_frame = tk.Frame(top_section, bg='#f0f0f0')
-        mode_frame.pack(pady=3)
+        mode_frame.pack(pady=2)  # 减少padding
 
-        self.current_mode_label = tk.Label(mode_frame, text="当前模式: 未选择", font=('Arial', 10, 'bold'),
+        self.current_mode_label = tk.Label(mode_frame, text="当前模式: 未选择", font=('Arial', 9, 'bold'),
                                           bg='#f0f0f0', fg='#333333')
         self.current_mode_label.pack()
 
         # 下半部分：结果显示和电流监测 (并排显示)
         bottom_section = tk.Frame(right_frame, bg='#f0f0f0')
-        bottom_section.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        bottom_section.pack(fill=tk.BOTH, expand=True, padx=3, pady=2)  # 减少padding
         
         # 左列：测量结果
         result_frame = tk.LabelFrame(bottom_section, text="测量结果", font=('Arial', 11, 'bold'),
@@ -137,11 +138,11 @@ class MeasurementGUI:
         
         self.setup_power_display(power_frame)
         
-        # 状态栏
+        # 状态栏 - 减少padding，避免被系统状态栏遮挡
         status_frame = tk.Frame(right_frame, bg='#f0f0f0')
-        status_frame.pack(fill=tk.X, padx=5, pady=2)
+        status_frame.pack(fill=tk.X, padx=3, pady=(1, 0))  # 顶部1px，底部0px
         
-        self.status_label = tk.Label(status_frame, text="就绪 - 选择测量模式并一键启动", font=('Arial', 9), 
+        self.status_label = tk.Label(status_frame, text="就绪 - 选择测量模式并一键启动", font=('Arial', 8), 
                                     bg='#f0f0f0', fg='#666666')
         self.status_label.pack()
         
@@ -323,9 +324,25 @@ class MeasurementGUI:
     def start_camera(self):
         """启动摄像头"""
         try:
-            self.cap = cv2.VideoCapture(CAMERA_INDEX)
-            if not self.cap.isOpened():
-                raise Exception("无法打开摄像头")
+            # 尝试多个摄像头索引
+            camera_indices = [CAMERA_INDEX, 0, 1, 2]  # 默认索引 + 常见索引
+            camera_opened = False
+            
+            for idx in camera_indices:
+                print(f"尝试摄像头索引: {idx}")
+                self.cap = cv2.VideoCapture(idx)
+                if self.cap.isOpened():
+                    # 测试是否能读取帧
+                    ret, _ = self.cap.read()
+                    if ret:
+                        camera_opened = True
+                        print(f"成功打开摄像头索引: {idx}")
+                        break
+                    else:
+                        self.cap.release()
+                
+            if not camera_opened:
+                raise Exception("无法找到可用的摄像头")
                 
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
@@ -338,8 +355,16 @@ class MeasurementGUI:
             self.camera_status_label.config(text="摄像头状态: 正常运行", fg='#4CAF50')
             
         except Exception as e:
-            self.camera_status_label.config(text=f"摄像头状态: 错误 - {str(e)}", fg='#F44336')
-            messagebox.showerror("摄像头错误", f"无法启动摄像头: {str(e)}")
+            error_msg = f"摄像头状态: 错误 - {str(e)}"
+            print(error_msg)
+            self.camera_status_label.config(text=error_msg, fg='#F44336')
+            
+            # 只在有显示环境时才弹出消息框
+            try:
+                if 'DISPLAY' in os.environ:
+                    messagebox.showerror("摄像头错误", f"无法启动摄像头: {str(e)}")
+            except:
+                print("无法显示错误对话框，可能是无头模式")
         
     def start_measurement(self):
         """启动摄像头"""
@@ -368,8 +393,8 @@ class MeasurementGUI:
             try:
                 ret, frame = self.cap.read()
                 if ret:
-                    # 缩放到显示尺寸 (调整为480x360)
-                    display_frame = cv2.resize(frame, (480, 360))
+                    # 缩放到显示尺寸 (调整为450x320)
+                    display_frame = cv2.resize(frame, (450, 320))
                     self.current_frame = frame  # 保存原始尺寸用于测量
                     
                     # 更新队列
@@ -383,6 +408,9 @@ class MeasurementGUI:
                 
     def update_camera_display(self):
         """更新摄像头显示"""
+        if not self.camera_running:
+            return
+            
         try:
             # 更新摄像头显示时的尺寸调整
             if not self.frame_queue.empty():
@@ -397,15 +425,27 @@ class MeasurementGUI:
                 
                 # 更新画布 (调整中心位置)
                 self.camera_canvas.delete("all")
-                self.camera_canvas.create_image(240, 180, image=photo, anchor=tk.CENTER)
+                self.camera_canvas.create_image(225, 160, image=photo, anchor=tk.CENTER)  # 调整为450x320的中心
                 self.camera_canvas.image = photo  # 保持引用
                 
         except Exception as e:
-            print(f"显示更新错误: {e}")
+            # 避免递归错误，限制错误输出
+            if hasattr(self, '_error_count'):
+                self._error_count += 1
+            else:
+                self._error_count = 1
+                
+            if self._error_count < 5:  # 只输出前5次错误
+                print(f"显示更新错误: {e}")
             
-        # 继续更新
-        if self.camera_running:
-            self.root.after(33, self.update_camera_display)  # 约30fps    def start_measurement(self):
+        # 继续更新 - 使用try-except保护
+        try:
+            if self.camera_running:
+                self.root.after(33, self.update_camera_display)  # 约30fps
+        except:
+            pass  # 忽略after调用的错误
+            
+    def start_measurement(self):
         """开始测量（兼容旧接口）"""
         if self.current_mode is None:
             messagebox.showwarning("未选择模式", "请点击一键测量按钮")
