@@ -7,6 +7,7 @@ import os
 import time
 import queue
 import threading
+import logging
 from datetime import datetime
 
 import cv2
@@ -18,13 +19,13 @@ from PIL import Image, ImageTk
 # 导入测量功能模块
 from test import (
     find_and_warp_target, task_basic_shapes, task_find_smallest_square_YOLO,
-    task_ocr_square_YOLO, CAMERA_MATRIX, DIST_COEFFS, A4_PAPER_REAL_WIDTH_CM,
+    recognize_digit_in_image, CAMERA_MATRIX, DIST_COEFFS, A4_PAPER_REAL_WIDTH_CM,
     DISTANCE_CORRECTION_FACTOR, SIZE_CORRECTION_FACTOR, CAMERA_INDEX,
-    FRAME_WIDTH, FRAME_HEIGHT, MODEL_PATH, NUM_MODEL_PATH
+    FRAME_WIDTH, FRAME_HEIGHT
 )
 
 # 导入电流传感器驱动
-from INA219.ina219_driver import INA219Monitor
+from INA219.ina219_driver import HighPrecisionINA219
 
 
 # 常量定义
@@ -436,15 +437,26 @@ class MeasurementGUI:
     def _initialize_current_sensor(self):
         """初始化INA219电流传感器"""
         try:
-            self.ina219_monitor = INA219Monitor(
-                shunt_ohms=0.050, busnum=6, address=0x40
+            self.ina219_monitor = HighPrecisionINA219(
+                address=0x40,              # I2C地址
+                busnum=6,                  # I2C总线号
+                log_level=logging.WARNING  # 减少日志输出
             )
-            self.ina219_monitor.start_monitoring(low_power=True)
-            print("INA219电流传感器初始化成功")
+            print("INA219电流传感器初始化成功（高精度模式）")
         except Exception as e:
             print(f"INA219传感器初始化错误: {e}")
-            print("将使用模拟数据")
-            self.ina219_monitor = None
+            print("尝试使用基本配置...")
+            try:
+                # 尝试基本配置，不指定busnum
+                self.ina219_monitor = HighPrecisionINA219(
+                    address=0x40,
+                    log_level=logging.WARNING
+                )
+                print("INA219传感器基本配置初始化成功")
+            except Exception as e2:
+                print(f"INA219传感器基本配置也失败: {e2}")
+                print("将使用内置模拟数据")
+                self.ina219_monitor = None
         
     def _start_camera(self):
         """启动摄像头"""
@@ -574,7 +586,7 @@ class MeasurementGUI:
 
             # 执行透视校正和目标检测
             warped, pixel_width, vertices = find_and_warp_target(
-                frame, CAMERA_MATRIX, DIST_COEFFS
+                frame, CAMERA_MATRIX, DIST_COEFFS, gui_mode=True
             )
 
             if warped is None:
@@ -601,8 +613,7 @@ class MeasurementGUI:
         except Exception as e:
             self.root.after(0, self._measurement_failed, f"测量错误: {str(e)}")
         finally:
-            # 测量完成后切换回预览分辨率
-            self._switch_to_preview_resolution()
+            # 测量完成，摄像头配置保持不变
             # 确保在任何情况下都能复位测量状态
             # 注意：这里不能直接设置，因为成功/失败处理函数会设置状态
             # 只有在异常情况下才需要手动复位
@@ -617,19 +628,23 @@ class MeasurementGUI:
         """执行相应的测量任务"""
         try:
             if self.current_mode == 'basic':
-                result, _ = task_basic_shapes(warped)
+                result, _ = task_basic_shapes(warped, gui_mode=True)
             elif self.current_mode == 'smallest_square':
                 # 新版本的函数会在内部处理模型加载
-                result, _ = task_find_smallest_square_YOLO(warped)
+                result, _ = task_find_smallest_square_YOLO(warped, gui_mode=True)
             elif self.current_mode == 'ocr':
                 if self.target_ocr_number is not None:
-                    # 新版本的函数会在内部处理模型加载
-                    result, _ = task_ocr_square_YOLO(warped, self.target_ocr_number)
+                    # 使用新的高级数字识别接口
+                    recognition_result = recognize_digit_in_image(warped, self.target_ocr_number, gui_mode=True)
+                    if recognition_result['success']:
+                        result = recognition_result['result']
+                    else:
+                        return {'error': recognition_result['error_message']}
                 else:
                     # 返回错误信息而不是直接调用UI更新
                     return {'error': "OCR目标数字未设置"}
             elif self.current_mode == 'rotation':
-                result, _ = task_basic_shapes(warped)
+                result, _ = task_basic_shapes(warped, gui_mode=True)
             else:
                 result = None
 
@@ -699,8 +714,12 @@ class MeasurementGUI:
         """获取电流测量值"""
         try:
             if self.ina219_monitor:
-                current_ma = self.ina219_monitor.get_current()
-                return current_ma / 1000.0  # 转换为A
+                measurements = self.ina219_monitor.read_measurements()
+                if 'error' not in measurements:
+                    return measurements['current_a']  # 已经是A单位
+                else:
+                    print(f"INA219测量错误: {measurements.get('message', 'Unknown error')}")
+                    return self._get_simulated_current()
             else:
                 return self._get_simulated_current()
         except Exception as e:
@@ -722,8 +741,11 @@ class MeasurementGUI:
         """获取INA219直接测量的功率值"""
         try:
             if self.ina219_monitor:
-                power_mw = self.ina219_monitor.get_power()
-                return power_mw / 1000.0  # 转换为W
+                measurements = self.ina219_monitor.read_measurements()
+                if 'error' not in measurements:
+                    return measurements['power_w']  # 已经是W单位
+                else:
+                    return None
             return None
         except Exception as e:
             print(f"INA219功率读取错误: {e}")
@@ -733,7 +755,11 @@ class MeasurementGUI:
         """获取INA219测量的电压值"""
         try:
             if self.ina219_monitor:
-                return self.ina219_monitor.get_voltage()
+                measurements = self.ina219_monitor.read_measurements()
+                if 'error' not in measurements:
+                    return measurements['bus_voltage_v']  # 负载侧电压
+                else:
+                    return None
             return None
         except Exception as e:
             print(f"INA219电压读取错误: {e}")
@@ -768,7 +794,7 @@ class MeasurementGUI:
         """停止功率监控"""
         self.power_monitoring = False
         if self.ina219_monitor:
-            self.ina219_monitor.stop_monitoring()
+            # HighPrecisionINA219 不需要显式停止监控
             print("INA219监控已停止")
             
     def _release_hardware(self):

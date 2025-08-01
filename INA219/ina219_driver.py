@@ -1,314 +1,374 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
+"""
+高精度INA219电流传感器驱动程序
+适用于44mΩ分流电阻，电流范围0.5A-2.2A峰值
+采样间隔0.5秒，恒压5V供电
+"""
+
 import time
-import threading
-import platform
-import random
-
-# 检测操作系统
-IS_WINDOWS = platform.system() == "Windows"
-
-if not IS_WINDOWS:
-    try:
-        from ina219 import INA219
-        from ina219 import DeviceRangeError
-        INA219_AVAILABLE = True
-    except ImportError as e:
-        print(f"INA219库导入失败: {e}")
-        INA219_AVAILABLE = False
-else:
-    print("检测到Windows系统，跳过INA219硬件初始化")
-    INA219_AVAILABLE = False
-
-# 分流电阻值 - 需要与硬件实际值匹配
-# 常见值: 0.050 (50mΩ), 0.1 (100mΩ)
-SHUNT_OHMS = 0.050  # 50mΩ - 与C++代码保持一致
+import logging
+from typing import Optional, Dict, Any
+from ina219 import INA219, DeviceRangeError
 
 
-class INA219Monitor:
-    """INA219监控类，支持低功耗模式和线程读取"""
+class HighPrecisionINA219:
+    """
+    高精度INA219电流传感器驱动类
 
-    def __init__(self, shunt_ohms=SHUNT_OHMS, busnum=6, address=0x40):
-        self.is_windows = IS_WINDOWS
-        self.ina = None
+    针对特定应用场景优化：
+    - 分流电阻: 44mΩ (0.044Ω)
+    - 电流范围: 0.5A-2.2A峰值
+    - 采样间隔: 0.5秒
+    - 供电电压: 5V恒压
+    """
 
-        if not self.is_windows and INA219_AVAILABLE:
-            try:
-                self.ina = INA219(shunt_ohms, busnum=busnum, address=address)
-                print("INA219硬件初始化成功")
-                self._configure_high_precision()
-            except Exception as e:
-                print(f"INA219硬件初始化失败: {e}")
-                self.ina = None
-        else:
-            print("Windows系统或INA219不可用，使用模拟数据")
+    # 硬件参数
+    SHUNT_OHMS = 0.044  # 44mΩ分流电阻
+    MAX_EXPECTED_AMPS = 2.5  # 最大预期电流，留有余量
+    SUPPLY_VOLTAGE = 5.0  # 恒定供电电压5V
+    SAMPLING_INTERVAL = 0.5  # 采样间隔0.5秒
 
-        self.voltage = 5.0
-        self.current = 450.0  # mA
-        self.power = 2250.0   # mW
-        self.supply_voltage = 5.0
-        self.shunt_voltage = 22.5  # mV
-        self.is_running = False
-        self.thread = None
-        self.lock = threading.Lock()
-        self.low_power_mode = False
+    # 电流阈值定义
+    IDLE_CURRENT_THRESHOLD = 0.7  # 待机电流阈值
+    NORMAL_CURRENT_THRESHOLD = 1.8  # 正常运行电流阈值
+    PEAK_CURRENT_THRESHOLD = 2.2  # 峰值电流阈值
+
+    def __init__(self,
+                 address: int = 0x40,
+                 busnum: Optional[int] = 6,  # 默认使用I2C总线6
+                 log_level: int = logging.INFO):
+        """
+        初始化INA219传感器
+
+        Args:
+            address: I2C地址，默认0x40
+            busnum: I2C总线号，默认6
+            log_level: 日志级别
+        """
+        self.address = address
+        self.busnum = busnum
+        self.log_level = log_level
+
+        # 设置日志
+        logging.basicConfig(level=log_level)
+        self.logger = logging.getLogger(__name__)
+
+        # 初始化传感器
+        try:
+            # 总是指定busnum，默认为6
+            self.ina = INA219(self.SHUNT_OHMS, self.MAX_EXPECTED_AMPS,
+                            busnum=busnum, address=address, log_level=log_level)
+
+            # 配置传感器为高精度模式
+            self._configure_high_precision()
+
+            self.logger.info(f"INA219传感器初始化成功 - 地址: 0x{address:02X}, I2C总线: {busnum}")
+            self.logger.info(f"分流电阻: {self.SHUNT_OHMS}Ω, 最大电流: {self.MAX_EXPECTED_AMPS}A")
+
+        except Exception as e:
+            self.logger.error(f"INA219传感器初始化失败: {e}")
+            raise
 
     def _configure_high_precision(self):
-        """配置高精度模式"""
-        if not self.ina:
-            return
-
+        """
+        配置传感器为高精度模式
+        针对44mΩ分流电阻和2.2A峰值电流优化
+        """
         try:
-            self.ina.configure(voltage_range=self.ina.RANGE_16V,    # 16V范围，精度更高
-                              gain=self.ina.GAIN_8_320MV,          # 最高增益，最高精度
-                              bus_adc=self.ina.ADC_64SAMP,         # 64次采样，平衡精度和速度
-                              shunt_adc=self.ina.ADC_64SAMP)       # 64次采样，平衡精度和速度
-            print("INA219配置为高精度模式")
+            # 使用16V量程（足够5V供电）
+            # 使用手动增益设置以获得最高精度
+            # 对于2.2A峰值电流和44mΩ分流电阻：
+            # 最大分流电压 = 2.2A × 0.044Ω = 96.8mV
+            # 选择GAIN_4_160MV (160mV量程)提供足够余量
+
+            self.ina.configure(
+                voltage_range=self.ina.RANGE_16V,  # 16V电压量程
+                gain=self.ina.GAIN_4_160MV,        # 160mV分流电压量程
+                bus_adc=self.ina.ADC_128SAMP,      # 128次采样平均，最高精度
+                shunt_adc=self.ina.ADC_128SAMP     # 128次采样平均，最高精度
+            )
+
+            self.logger.info("传感器配置为高精度模式:")
+            self.logger.info("- 电压量程: 16V")
+            self.logger.info("- 增益: 160mV (GAIN_4_160MV)")
+            self.logger.info("- ADC采样: 128次平均 (转换时间: ~68ms)")
+
         except Exception as e:
-            print(f"INA219配置失败: {e}")
-            try:
-                self.ina.configure()  # 使用默认配置
-            except:
-                pass
+            self.logger.error(f"传感器配置失败: {e}")
+            raise
 
-    def _configure_auto_gain(self):
-        """配置自动增益模式（用于处理超出范围的情况）"""
-        self.ina.configure(voltage_range=self.ina.RANGE_32V,      # 扩大电压范围
-                          gain=self.ina.GAIN_AUTO,               # 自动增益
-                          bus_adc=self.ina.ADC_64SAMP,           # 保持高精度采样
-                          shunt_adc=self.ina.ADC_64SAMP)
-        print("切换到自动增益模式")
+    def read_measurements(self) -> Dict[str, Any]:
+        """
+        读取所有测量值
 
-    def _read_sensors(self):
-        """读取传感器数据"""
-        if not self.ina:
-            # Windows系统或硬件不可用，使用模拟数据
-            with self.lock:
-                # 模拟一些变化
-                base_current = 450.0
-                variation = random.uniform(-50, 100)  # ±50mA到+100mA变化
-                self.current = max(0, base_current + variation)
-                self.voltage = 5.0 + random.uniform(-0.1, 0.1)  # 电压小幅波动
-                self.power = self.current * self.voltage
-                self.supply_voltage = self.voltage
-                self.shunt_voltage = self.current * 0.05  # 假设50mΩ分流电阻
-            return True
-
+        Returns:
+            包含所有测量数据的字典
+        """
         try:
-            with self.lock:
-                self.voltage = self.ina.voltage()
-                self.current = self.ina.current()
-                self.power = self.ina.power()
-                self.supply_voltage = self.ina.supply_voltage()
-                self.shunt_voltage = self.ina.shunt_voltage()
-            return True
-        except Exception as e:
-            print(f"读取INA219数据失败: {e}")
-            # 切换到自动增益模式重试
-            try:
-                self._configure_auto_gain()
-                with self.lock:
-                    self.voltage = self.ina.voltage()
-                    self.current = self.ina.current()
-                    self.power = self.ina.power()
-                    self.supply_voltage = self.ina.supply_voltage()
-                    self.shunt_voltage = self.ina.shunt_voltage()
-                return True
-            except Exception as e2:
-                print(f"自动增益模式也失败: {e2}")
-                return False
+            # 读取基本测量值
+            bus_voltage = self.ina.voltage()  # 负载侧电压
+            supply_voltage = self.ina.supply_voltage()  # 供电侧电压
+            current_ma = self.ina.current()/1.2035  # 电流(mA)
+            current_a = current_ma / 1000.0  # 电流(A)
+            power_mw = self.ina.power()  # 功率(mW)
+            power_w = power_mw / 1000.0  # 功率(W)
+            shunt_voltage = self.ina.shunt_voltage()  # 分流电压(mV)
 
-    def _monitor_thread(self):
-        """监控线程函数"""
-        while self.is_running:
-            if self.ina and self.low_power_mode:
-                # 低功耗模式：唤醒->读取->睡眠
-                try:
-                    self.ina.wake()
-                    time.sleep(0.1)  # 等待唤醒稳定
-                except:
-                    pass
+            # 计算效率（假设理想情况下负载电压应该等于供电电压）
+            efficiency = (bus_voltage / self.SUPPLY_VOLTAGE) * 100 if self.SUPPLY_VOLTAGE > 0 else 0
 
-            # 等待转换完成（仅在有硬件时）
-            if self.ina:
-                try:
-                    while not self.ina.is_conversion_ready():
-                        time.sleep(0.01)
-                except:
-                    pass
+            # 判断工作状态
+            status = self._determine_status(current_a)
 
-            # 读取数据
-            success = self._read_sensors()
-
-            if self.ina and self.low_power_mode:
-                # 进入睡眠模式
-                try:
-                    self.ina.sleep()
-                except:
-                    pass
-
-            if success:
-                mode_str = "模拟" if not self.ina else "硬件"
-                print(f"[{time.strftime('%H:%M:%S')}] ({mode_str}) "
-                      f"电压: {self.voltage:.3f}V, "
-                      f"电流: {self.current:.3f}mA, "
-                      f"功率: {self.power:.3f}mW")
-
-            # 等待3秒
-            time.sleep(3)
-
-    def start_monitoring(self, low_power=False):
-        """开始监控"""
-        if self.is_running:
-            print("监控已在运行中")
-            return
-
-        self.low_power_mode = low_power
-        self.is_running = True
-        self.thread = threading.Thread(target=self._monitor_thread, daemon=True)
-        self.thread.start()
-
-        mode_str = "低功耗模式" if low_power else "正常模式"
-        print(f"开始INA219监控 - {mode_str}")
-
-    def stop_monitoring(self):
-        """停止监控"""
-        if not self.is_running:
-            print("监控未运行")
-            return
-
-        self.is_running = False
-        if self.thread:
-            self.thread.join(timeout=5)
-
-        # 如果在低功耗模式，确保设备唤醒
-        if self.ina and self.low_power_mode:
-            try:
-                self.ina.wake()
-            except:
-                pass
-
-        print("监控已停止")
-
-    def get_voltage(self):
-        """获取当前电压值"""
-        with self.lock:
-            return self.voltage
-
-    def get_current(self):
-        """获取当前电流值"""
-        with self.lock:
-            return self.current
-
-    def get_power(self):
-        """获取当前功率值"""
-        with self.lock:
-            return self.power
-
-    def get_supply_voltage(self):
-        """获取当前供电电压值"""
-        with self.lock:
-            return self.supply_voltage
-
-    def get_shunt_voltage(self):
-        """获取当前分流电压值"""
-        with self.lock:
-            return self.shunt_voltage
-
-    def get_all_values(self):
-        """获取所有测量值"""
-        with self.lock:
-            return {
-                'voltage': self.voltage,
-                'current': self.current,
-                'power': self.power,
-                'supply_voltage': self.supply_voltage,
-                'shunt_voltage': self.shunt_voltage
+            measurements = {
+                'timestamp': time.time(),
+                'bus_voltage_v': round(bus_voltage, 4),
+                'supply_voltage_v': round(supply_voltage, 4),
+                'current_ma': round(current_ma, 2),
+                'current_a': round(current_a, 4),
+                'power_mw': round(power_mw, 2),
+                'power_w': round(power_w, 4),
+                'shunt_voltage_mv': round(shunt_voltage, 4),
+                'efficiency_percent': round(efficiency, 2),
+                'status': status,
+                'overflow': self.ina.current_overflow()
             }
 
-    def print_current_values(self):
-        """打印当前所有测量值"""
-        values = self.get_all_values()
-        print("=== 当前INA219测量值 ===")
-        print(f"总线电压: {values['voltage']:.6f} V")
-        print(f"总线电流: {values['current']:.6f} mA")
-        print(f"功率: {values['power']:.6f} mW")
-        print(f"供电电压: {values['supply_voltage']:.6f} V")
-        print(f"分流电压: {values['shunt_voltage']:.6f} mV")
+            return measurements
+
+        except DeviceRangeError as e:
+            self.logger.warning(f"设备量程溢出: {e}")
+            return {
+                'timestamp': time.time(),
+                'error': 'DeviceRangeError',
+                'message': str(e),
+                'overflow': True
+            }
+        except Exception as e:
+            self.logger.error(f"读取测量值失败: {e}")
+            raise
+
+    def _determine_status(self, current_a: float) -> str:
+        """
+        根据电流值判断设备工作状态
+
+        Args:
+            current_a: 电流值(A)
+
+        Returns:
+            设备状态字符串
+        """
+        if current_a <= self.IDLE_CURRENT_THRESHOLD:
+            return "IDLE"  # 待机状态
+        elif current_a <= self.NORMAL_CURRENT_THRESHOLD:
+            return "NORMAL"  # 正常运行
+        elif current_a <= self.PEAK_CURRENT_THRESHOLD:
+            return "HIGH"  # 高负载
+        else:
+            return "OVERLOAD"  # 过载
+
+    def continuous_monitoring(self, duration: Optional[float] = None,
+                            callback: Optional[callable] = None) -> None:
+        """
+        连续监控模式
+
+        Args:
+            duration: 监控持续时间(秒)，None为无限监控
+            callback: 回调函数，接收测量数据
+        """
+        start_time = time.time()
+        sample_count = 0
+
+        self.logger.info(f"开始连续监控 - 采样间隔: {self.SAMPLING_INTERVAL}秒")
+        if duration:
+            self.logger.info(f"监控持续时间: {duration}秒")
+
+        try:
+            while True:
+                # 检查是否达到持续时间
+                if duration and (time.time() - start_time) >= duration:
+                    break
+
+                # 读取测量值
+                measurements = self.read_measurements()
+                sample_count += 1
+
+                # 添加采样计数
+                measurements['sample_count'] = sample_count
+                measurements['elapsed_time'] = time.time() - start_time
+
+                # 调用回调函数
+                if callback:
+                    callback(measurements)
+                else:
+                    self._default_display(measurements)
+
+                # 等待下次采样
+                time.sleep(self.SAMPLING_INTERVAL)
+
+        except KeyboardInterrupt:
+            self.logger.info("监控被用户中断")
+        except Exception as e:
+            self.logger.error(f"监控过程中发生错误: {e}")
+            raise
+        finally:
+            self.logger.info(f"监控结束 - 总采样次数: {sample_count}")
+
+    def _default_display(self, measurements: Dict[str, Any]) -> None:
+        """
+        默认的测量值显示函数
+
+        Args:
+            measurements: 测量数据字典
+        """
+        if 'error' in measurements:
+            print(f"[错误] {measurements['message']}")
+            return
+
+        print(f"\n=== 采样 #{measurements.get('sample_count', 0)} ===")
+        print(f"时间: {time.strftime('%H:%M:%S', time.localtime(measurements['timestamp']))}")
+        print(f"状态: {measurements['status']}")
+        print(f"供电电压: {measurements['supply_voltage_v']:.4f} V")
+        print(f"负载电压: {measurements['bus_voltage_v']:.4f} V")
+        print(f"电流: {measurements['current_a']:.4f} A ({measurements['current_ma']:.2f} mA)")
+        print(f"功率: {measurements['power_w']:.4f} W ({measurements['power_mw']:.2f} mW)")
+        print(f"分流电压: {measurements['shunt_voltage_mv']:.4f} mV")
+        print(f"效率: {measurements['efficiency_percent']:.2f}%")
+
+        if measurements['overflow']:
+            print("⚠️  警告: 检测到电流溢出!")
+
+    def get_single_reading(self) -> Dict[str, Any]:
+        """
+        获取单次读数
+
+        Returns:
+            测量数据字典
+        """
+        return self.read_measurements()
+
+    def calibrate_zero(self, samples: int = 10) -> float:
+        """
+        零点校准 - 在无负载情况下校准零点偏移
+
+        Args:
+            samples: 校准采样次数
+
+        Returns:
+            平均零点偏移值(A)
+        """
+        self.logger.info(f"开始零点校准 - 采样{samples}次")
+        print("请确保传感器处于无负载状态...")
+        time.sleep(2)
+
+        current_readings = []
+        for i in range(samples):
+            measurements = self.read_measurements()
+            if 'error' not in measurements:
+                current_readings.append(measurements['current_a'])
+            time.sleep(0.1)  # 快速采样用于校准
+            print(f"校准进度: {i+1}/{samples}", end='\r')
+
+        if current_readings:
+            zero_offset = sum(current_readings) / len(current_readings)
+            self.logger.info(f"零点校准完成 - 偏移值: {zero_offset:.6f} A")
+            return zero_offset
+        else:
+            self.logger.error("零点校准失败 - 无有效读数")
+            return 0.0
+
+    def sleep(self) -> None:
+        """进入低功耗模式"""
+        self.ina.sleep()
+        self.logger.info("传感器进入低功耗模式")
+
+    def wake(self) -> None:
+        """从低功耗模式唤醒"""
+        self.ina.wake()
+        self.logger.info("传感器从低功耗模式唤醒")
+
+    def reset(self) -> None:
+        """重置传感器到默认配置"""
+        self.ina.reset()
+        self.logger.info("传感器已重置")
+        # 重新配置为高精度模式
+        time.sleep(0.1)
+        self._configure_high_precision()
+
+    def is_conversion_ready(self) -> bool:
+        """检查转换是否完成"""
+        return self.ina.is_conversion_ready()
+
+    def get_sensor_info(self) -> Dict[str, Any]:
+        """
+        获取传感器配置信息
+
+        Returns:
+            传感器配置信息字典
+        """
+        return {
+            'shunt_resistance_ohms': self.SHUNT_OHMS,
+            'max_expected_amps': self.MAX_EXPECTED_AMPS,
+            'supply_voltage': self.SUPPLY_VOLTAGE,
+            'sampling_interval': self.SAMPLING_INTERVAL,
+            'i2c_address': f"0x{self.address:02X}",
+            'idle_threshold_a': self.IDLE_CURRENT_THRESHOLD,
+            'normal_threshold_a': self.NORMAL_CURRENT_THRESHOLD,
+            'peak_threshold_a': self.PEAK_CURRENT_THRESHOLD,
+            'configuration': {
+                'voltage_range': '16V',
+                'gain': '160mV (GAIN_4_160MV)',
+                'adc_resolution': '128 samples average'
+            }
+        }
 
 
-def read_once():
-    """单次读取测试"""
-    ina = INA219(SHUNT_OHMS, busnum=6)
+def main():
+    """
+    主函数 - 演示驱动程序的使用
+    """
+    print("=== 高精度INA219电流传感器驱动程序 ===")
+    print("硬件配置: 44mΩ分流电阻, 5V恒压供电, I2C总线6")
+    print("电流范围: 0.5A待机, 1-1.5A运行, 2.2A峰值")
+    print("采样间隔: 0.5秒\n")
 
-    # 高精度配置
-    ina.configure(voltage_range=ina.RANGE_16V,
-                  gain=ina.GAIN_8_320MV,
-                  bus_adc=ina.ADC_128SAMP,
-                  shunt_adc=ina.ADC_128SAMP)
-
-    print("=== 单次高精度测量 ===")
     try:
-        print("Bus Voltage: %.6f V" % ina.voltage())
-        print("Bus Current: %.6f mA" % ina.current())
-        print("Power: %.6f mW" % ina.power())
-        print("Shunt voltage: %.6f mV" % ina.shunt_voltage())
-        print("Supply Voltage: %.6f V" % ina.supply_voltage())
-    except DeviceRangeError as e:
-        print("设备范围错误:", e)
+        # 初始化传感器
+        sensor = HighPrecisionINA219(log_level=logging.INFO)
 
+        # 显示传感器信息
+        info = sensor.get_sensor_info()
+        print("传感器配置信息:")
+        for key, value in info.items():
+            if isinstance(value, dict):
+                print(f"  {key}:")
+                for sub_key, sub_value in value.items():
+                    print(f"    {sub_key}: {sub_value}")
+            else:
+                print(f"  {key}: {value}")
+        print()
 
-def low_power_demo():
-    """低功耗模式演示"""
-    print("\n=== 低功耗模式演示 ===")
-    ina = INA219(SHUNT_OHMS, busnum=6)
-    ina.configure(ina.RANGE_16V)
+        # 可选：零点校准
+        response = input("是否进行零点校准? (y/N): ").strip().lower()
+        if response == 'y':
+            zero_offset = sensor.calibrate_zero()
+            print(f"零点偏移: {zero_offset:.6f} A\n")
 
-    for i in range(3):
-        print(f"读取 {i+1}/3:")
-        print("Voltage: %.3f V" % ina.voltage())
-        ina.sleep()
-        print("进入睡眠模式...")
-        time.sleep(2)  # 模拟长时间睡眠
-        ina.wake()
-        print("唤醒设备")
+        # 单次读数测试
+        print("单次读数测试:")
+        reading = sensor.get_single_reading()
+        sensor._default_display(reading)
+
+        # 连续监控
+        print("\n开始连续监控 (按Ctrl+C停止)...")
+        sensor.continuous_monitoring()
+
+    except KeyboardInterrupt:
+        print("\n程序被用户中断")
+    except Exception as e:
+        print(f"程序运行错误: {e}")
+        logging.error(f"程序运行错误: {e}", exc_info=True)
 
 
 if __name__ == "__main__":
-    # 创建监控实例
-    monitor = INA219Monitor()
-
-    try:
-        # 单次读取测试
-        read_once()
-
-        # 低功耗演示
-        low_power_demo()
-
-        # 启动线程监控（正常模式）
-        print("\n=== 启动线程监控（正常模式）===")
-        monitor.start_monitoring(low_power=False)
-
-        # 运行10秒
-        time.sleep(10)
-
-        # 切换到低功耗模式
-        monitor.stop_monitoring()
-        print("\n=== 启动线程监控（低功耗模式）===")
-        monitor.start_monitoring(low_power=True)
-
-        # 再运行10秒
-        time.sleep(10)
-
-        # 测试接口
-        print("\n=== 测试数据接口 ===")
-        print(f"当前电压: {monitor.get_voltage():.3f} V")
-        print(f"当前电流: {monitor.get_current():.3f} mA")
-        print(f"当前功率: {monitor.get_power():.3f} mW")
-
-        monitor.print_current_values()
-
-    except KeyboardInterrupt:
-        print("\n用户中断")
-    finally:
-        monitor.stop_monitoring()
-        print("程序结束")
+    main()

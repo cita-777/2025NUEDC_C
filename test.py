@@ -63,7 +63,7 @@ DIST_COEFFS = np.array([
 
 A4_PAPER_REAL_WIDTH_CM = 29.7
 A4_PAPER_REAL_HEIGHT_CM = 21.0
-CAMERA_INDEX = 0
+CAMERA_INDEX = 1  # 修改为可用的摄像头索引
 FRAME_WIDTH = 3840
 FRAME_HEIGHT = 2160
 WARPED_IMAGE_WIDTH = 594
@@ -132,55 +132,56 @@ def order_points(pts):
     rect[3] = pts[np.argmin(diff)]
     return rect
 
-def find_and_warp_target(frame, K, D):
+def find_and_warp_target(frame, K, D, gui_mode=False):
     undistorted_frame = cv2.undistort(frame, K, D, None)
     debug_frame = undistorted_frame.copy()
 
     # --- 针对黑色边框外轮廓的预处理 ---
     gray = cv2.cvtColor(undistorted_frame, cv2.COLOR_BGR2GRAY)
-    
+
     # 1. 先进行高斯模糊，减少噪声
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    
+
     # 方法2: 改进的固定阈值
-    _, binary = cv2.threshold(blurred, 67, 255, cv2.THRESH_BINARY)
+    _, binary = cv2.threshold(blurred, 64, 255, cv2.THRESH_BINARY)
 
     # 选择效果更好的二值化结果
     binary = binary  # 您可以测试哪个效果更好
-    
+
     # 3. 反转图像
     binary_inv = cv2.bitwise_not(binary)
-    
+
     # 4. 形态学操作 - 先闭运算连接断开的边缘，再开运算去除噪声
     # 使用更大的kernel来连接断开的边缘
     kernel_close = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
     binary_inv = cv2.morphologyEx(binary_inv, cv2.MORPH_CLOSE, kernel_close, iterations=2)
-    
+
     # 使用较小的kernel去除小噪声
     kernel_open = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
     binary_inv = cv2.morphologyEx(binary_inv, cv2.MORPH_OPEN, kernel_open, iterations=1)
-    
+
     # 5. 可选：再次闭运算确保边缘连续
     #kernel_final = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
     #binary_inv = cv2.morphologyEx(binary_inv, cv2.MORPH_CLOSE, kernel_final, iterations=1)
-    
-    
-    cv2.imshow("Debug: Binary for Outer Contour", cv2.resize(binary_inv, (960, 540)))
+
+    # 只在非GUI模式下显示调试窗口
+    if not gui_mode:
+        cv2.imshow("Debug: Binary for Outer Contour", cv2.resize(binary_inv, (960, 540)))
 
     # --- 查找轮廓，现在应该能找到黑框的外轮廓 ---
     contours, _ = cv2.findContours(binary_inv, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours: 
+    if not contours:
         print("未找到轮廓")
         return None, None, None
-    
+
     # 按面积排序
     contours = sorted(contours, key=cv2.contourArea, reverse=True)
-    
+
     print("找到 {} 个轮廓".format(len(contours)))
 
     for i, c in enumerate(contours):
         area = cv2.contourArea(c)
-        
+
         # 黑边框的外轮廓应该是很大的轮廓
         if area < 100000:  # 可以根据实际情况调整
             print("轮廓 {}: 面积太小 {:.0f}".format(i, area))
@@ -188,36 +189,38 @@ def find_and_warp_target(frame, K, D):
 
         # 四边形检测
         perimeter = cv2.arcLength(c, True)
-        if perimeter == 0: 
+        if perimeter == 0:
             continue
-            
+
         approx = cv2.approxPolyDP(c, 0.02 * perimeter, True)
-        
+
         if len(approx) == 4:
             print("✓ 找到四边形黑框外轮廓，面积: {:.0f}".format(area))
-            
+
             target_contour = approx
-            
+
             # 计算像素宽度
             rect = cv2.minAreaRect(c)
             (w_pixel, h_pixel) = rect[1]
             pixel_width_for_D_calc = max(w_pixel, h_pixel)
-            
+
             # 绘制调试信息
             cv2.drawContours(debug_frame, [target_contour], -1, (0, 255, 0), 5)
-            
-            cv2.imshow("Debug: Black Frame Outer Detection", cv2.resize(debug_frame, (960, 540)))
+
+            # 只在非GUI模式下显示调试窗口
+            if not gui_mode:
+                cv2.imshow("Debug: Black Frame Outer Detection", cv2.resize(debug_frame, (960, 540)))
 
             # 透视变换
             sorted_vertices = order_points(target_contour.reshape(4, 2))
-            dst_pts = np.array([[0, 0], [WARPED_IMAGE_WIDTH - 1, 0], 
-                              [WARPED_IMAGE_WIDTH - 1, WARPED_IMAGE_HEIGHT - 1], 
+            dst_pts = np.array([[0, 0], [WARPED_IMAGE_WIDTH - 1, 0],
+                              [WARPED_IMAGE_WIDTH - 1, WARPED_IMAGE_HEIGHT - 1],
                               [0, WARPED_IMAGE_HEIGHT - 1]], dtype="float32")
             M = cv2.getPerspectiveTransform(sorted_vertices, dst_pts)
             warped_image = cv2.warpPerspective(undistorted_frame, M, (WARPED_IMAGE_WIDTH, WARPED_IMAGE_HEIGHT))
-            
+
             return warped_image, pixel_width_for_D_calc, sorted_vertices
-    
+
     print("❌ 未找到合适的黑色边框外轮廓")
     return None, None, None
 
@@ -225,16 +228,16 @@ def find_and_warp_target(frame, K, D):
 # --- 4. 针对不同赛题的任务分析函数 ---
 # ==============================================================================
 
-def task_basic_shapes(warped_image):
+def task_basic_shapes(warped_image, gui_mode=False):
     """任务1: 基本要求。找到鸟瞰图上唯一的那个目标图形并测量。"""
     # This function remains the same as it handles simple cases.
     cm_per_pixel = A4_PAPER_REAL_WIDTH_CM / warped_image.shape[1]
-    roi = warped_image[int(warped_image.shape[0]*0.1):int(warped_image.shape[0]*0.9), 
+    roi = warped_image[int(warped_image.shape[0]*0.1):int(warped_image.shape[0]*0.9),
                        int(warped_image.shape[1]*0.1):int(warped_image.shape[1]*0.9)]
 
     gray_roi = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     _, binary_roi = cv2.threshold(gray_roi, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    
+
     contours, _ = cv2.findContours(binary_roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours: return None, warped_image
 
@@ -247,7 +250,7 @@ def task_basic_shapes(warped_image):
 
     if perimeter == 0: return None, warped_image
     circularity = (4 * np.pi * area) / (perimeter * perimeter)
-    
+
     if circularity > 0.85:
         shape_info['type'] = 'Circle'
         radius_pixel = np.sqrt(area / np.pi)
@@ -263,35 +266,35 @@ def task_basic_shapes(warped_image):
             shape_info['type'] = 'Square'
             side_pixel = np.sqrt(area)
             shape_info['size_cm'] = side_pixel * cm_per_pixel
-    
+
     if 'type' in shape_info:
         return shape_info, warped_image
-    
+
     return None, warped_image
 
-def task_find_smallest_square_YOLO(warped_image):
+def task_find_smallest_square_YOLO(warped_image, gui_mode=False):
     """
     发挥部分 1 & 2: 使用YOLO找到所有正方形并返回最小的那个。
     """
     # 在函数内部实例化模型，避免线程安全问题
     yolo_model = YOLO(MODEL_PATH)
-    
+
     cm_per_pixel = A4_PAPER_REAL_WIDTH_CM / warped_image.shape[1]
-    
+
     # Get all detected squares from the core YOLO function
     all_squares = task_find_squares_with_yolo(warped_image, yolo_model)
-    
+
     if not all_squares:
         print("  - YOLO model found no squares.")
         return None, warped_image
-        
+
     print("  - YOLO detected {} square(s)".format(len(all_squares)))
-        
+
     # Find the square with the minimum side length
     smallest_square = min(all_squares, key=lambda s: s['side_len_px'])
-    
+
     final_size_cm = smallest_square['side_len_px'] * cm_per_pixel
-    
+
     print("--- Final Result (YOLO) ---")
     print("  - Found {} square(s).".format(len(all_squares)))
     print("  - Smallest square size: {:.2f} cm".format(final_size_cm))
@@ -299,47 +302,64 @@ def task_find_smallest_square_YOLO(warped_image):
     # Draw all detected squares for visualization
     for i, square in enumerate(all_squares):
         points = square['box_points'].astype(np.int32)
-        
+
         # 用不同颜色绘制所有正方形
         cv2.polylines(warped_image, [points], True, (255, 0, 255), 2) # Draw in magenta
-        
+
         # 标注序号和大小
         center = np.mean(points, axis=0).astype(int)
         size_cm = square['side_len_px'] * cm_per_pixel
-        cv2.putText(warped_image, "{}: {:.1f}cm".format(i+1, size_cm), tuple(center - np.array([25, 0])), 
+        cv2.putText(warped_image, "{}: {:.1f}cm".format(i+1, size_cm), tuple(center - np.array([25, 0])),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 0, 255), 1)
-        
+
     # Highlight the smallest one
     points_smallest = smallest_square['box_points'].astype(np.int32)
     cv2.polylines(warped_image, [points_smallest], True, (0, 255, 0), 4) # Draw in green (thicker)
-    
+
     # 在最小正方形上标注"SMALLEST"
     center_smallest = np.mean(points_smallest, axis=0).astype(int)
-    cv2.putText(warped_image, "SMALLEST", tuple(center_smallest - np.array([35, -15])), 
+    cv2.putText(warped_image, "SMALLEST", tuple(center_smallest - np.array([35, -15])),
                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
 
     return {'size_cm': final_size_cm, 'type': 'YOLO-Detected Square'}, warped_image
 
 
-def task_ocr_square_YOLO(warped_image, target_number_str):
+def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False):
     """
-    发挥部分 3: 使用YOLO定位所有正方形，然后对每个进行数字分类识别。
+    使用YOLO定位所有正方形，然后对每个进行数字分类识别。
+
+    Args:
+        warped_image (numpy.ndarray): 透视校正后的图像，应为BGR格式
+        target_number_str (str): 目标数字字符串 (0-9)
+        gui_mode (bool, optional): 是否为GUI模式，GUI模式下不显示调试窗口. Defaults to False.
+
+    Returns:
+        tuple: (result_dict, annotated_image)
+            - result_dict: 包含识别结果的字典，格式为:
+                {'type': str, 'number': str, 'size_cm': float} 或 None (未找到目标)
+            - annotated_image: 标注了识别结果的图像
+
+    Raises:
+        Exception: 当模型加载失败或图像处理出错时抛出异常
+
+    Note:
+        - 函数内部会自动加载 best.pt 和 num.pt 模型
+        - 在非GUI模式下会显示调试信息和窗口
+        - 置信度阈值设为0.5，低于此值的识别结果标记为"?"
     """
     # 在函数内部实例化模型，避免线程安全问题
     yolo_model = YOLO(MODEL_PATH)
     num_model = YOLO(NUM_MODEL_PATH)
-    
+
     cm_per_pixel = A4_PAPER_REAL_WIDTH_CM / warped_image.shape[1]
-    
+
     all_squares = task_find_squares_with_yolo(warped_image, yolo_model)
-    
+
     if not all_squares:
         print("  - YOLO model found no squares to OCR.")
         return None, warped_image
-        
+
     print("  - YOLO detected {} square(s)".format(len(all_squares)))
-        
-    gray_warped = cv2.cvtColor(warped_image, cv2.COLOR_BGR2GRAY)
 
     # 绘制所有检测框
     annotated_image = warped_image.copy()
@@ -347,7 +367,7 @@ def task_ocr_square_YOLO(warped_image, target_number_str):
         points = square['box_points'].astype(np.int32)
         cv2.polylines(annotated_image, [points], True, (255, 0, 0), 2)
         center = np.mean(points, axis=0).astype(int)
-        cv2.putText(annotated_image, "S{}".format(i+1), tuple(center), 
+        cv2.putText(annotated_image, "S{}".format(i+1), tuple(center),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 100, 0), 2)
         print("    Square {}: confidence={:.2f}, size={:.1f}px".format(i+1, square['confidence'], square['side_len_px']))
 
@@ -361,10 +381,11 @@ def task_ocr_square_YOLO(warped_image, target_number_str):
         M = cv2.getPerspectiveTransform(src_pts, dst_pts)
         unrotated_square_roi = cv2.warpPerspective(warped_image, M, (int(w_px), int(h_px)))
 
-        # 显示校正后的正方形图像用于调试
-        display_roi = cv2.resize(unrotated_square_roi, (200, 200), interpolation=cv2.INTER_NEAREST)
-        cv2.imshow("Square {} - Original ROI".format(i+1), display_roi)
-        
+        # 只在非GUI模式下显示校正后的正方形图像用于调试
+        if not gui_mode:
+            display_roi = cv2.resize(unrotated_square_roi, (200, 200), interpolation=cv2.INTER_NEAREST)
+            cv2.imshow("Square {} - Original ROI".format(i+1), display_roi)
+
         # 用数字检测模型num_model检测数字
         results = num_model(unrotated_square_roi, verbose=False)
         recognized_text = None
@@ -382,11 +403,12 @@ def task_ocr_square_YOLO(warped_image, target_number_str):
                 print("    No classification probabilities found")
         else:
             print("    Classification model returned no results")
-        
-        # 等待用户查看当前正方形的数字识别结果
-        print("  - Press any key to continue to next square...")
-        cv2.waitKey(0)
-        cv2.destroyWindow("Square {} - Original ROI".format(i+1))
+
+        # 只在非GUI模式下等待用户查看当前正方形的数字识别结果
+        if not gui_mode:
+            print("  - Press any key to continue to next square...")
+            cv2.waitKey(0)
+            cv2.destroyWindow("Square {} - Original ROI".format(i+1))
 
         # 绘制识别结果
         points = box_points.astype(np.int32)
@@ -406,12 +428,133 @@ def task_ocr_square_YOLO(warped_image, target_number_str):
     print("  - No square with number '{}' was found.".format(target_number_str))
     return None, annotated_image
 # ==============================================================================
-# --- 5. 主程序入口 ---
+# --- 5. 高级数字识别接口 ---
+# ==============================================================================
+
+def recognize_digit_in_image(warped_image, target_digit, gui_mode=False, confidence_threshold=0.5):
+    """
+    高级数字识别接口 - 在图像中识别指定数字的正方形
+
+    这是一个更用户友好的接口，封装了底层的YOLO检测和数字分类逻辑。
+
+    Args:
+        warped_image (numpy.ndarray): 透视校正后的图像，BGR格式
+        target_digit (int or str): 目标数字 (0-9)
+        gui_mode (bool, optional): GUI模式，不显示调试窗口. Defaults to False.
+        confidence_threshold (float, optional): 数字识别置信度阈值. Defaults to 0.5.
+
+    Returns:
+        dict: 识别结果字典，包含以下字段:
+            - success (bool): 是否成功找到目标数字
+            - result (dict or None): 识别结果，包含 'type', 'number', 'size_cm'
+            - annotated_image (numpy.ndarray): 标注后的图像
+            - error_message (str or None): 错误信息（如果有）
+            - detected_squares (int): 检测到的正方形总数
+
+    Example:
+        >>> result = recognize_digit_in_image(warped_img, 5, gui_mode=True)
+        >>> if result['success']:
+        >>>     print(f"Found digit {result['result']['number']}, size: {result['result']['size_cm']:.2f}cm")
+        >>> else:
+        >>>     print(f"Failed: {result['error_message']}")
+    """
+    try:
+        # 确保target_digit是字符串格式
+        target_number_str = str(target_digit)
+
+        # 验证输入
+        if target_number_str not in '0123456789':
+            return {
+                'success': False,
+                'result': None,
+                'annotated_image': warped_image,
+                'error_message': f"Invalid target digit: {target_digit}. Must be 0-9.",
+                'detected_squares': 0
+            }
+
+        # 调用底层识别函数
+        result, annotated_image = task_ocr_square_YOLO(warped_image, target_number_str, gui_mode)
+
+        # 统计检测到的正方形数量（通过重新检测获得）
+        try:
+            yolo_model = YOLO(MODEL_PATH)
+            all_squares = task_find_squares_with_yolo(warped_image, yolo_model)
+            detected_squares = len(all_squares)
+        except:
+            detected_squares = 0
+
+        if result is not None:
+            return {
+                'success': True,
+                'result': result,
+                'annotated_image': annotated_image,
+                'error_message': None,
+                'detected_squares': detected_squares
+            }
+        else:
+            return {
+                'success': False,
+                'result': None,
+                'annotated_image': annotated_image,
+                'error_message': f"Target digit '{target_digit}' not found in image",
+                'detected_squares': detected_squares
+            }
+
+    except Exception as e:
+        return {
+            'success': False,
+            'result': None,
+            'annotated_image': warped_image,
+            'error_message': f"Recognition failed: {str(e)}",
+            'detected_squares': 0
+        }
+
+def simple_digit_recognition(warped_image, target_digit, gui_mode=False):
+    """
+    简化的数字识别接口 - 只返回是否找到目标数字和尺寸
+
+    Args:
+        warped_image (numpy.ndarray): 透视校正后的图像
+        target_digit (int or str): 目标数字 (0-9)
+        gui_mode (bool, optional): GUI模式. Defaults to False.
+
+    Returns:
+        tuple: (found, size_cm, annotated_image)
+            - found (bool): 是否找到目标数字
+            - size_cm (float or None): 正方形尺寸（厘米），未找到时为None
+            - annotated_image (numpy.ndarray): 标注后的图像
+    """
+    result = recognize_digit_in_image(warped_image, target_digit, gui_mode)
+
+    if result['success']:
+        return True, result['result']['size_cm'], result['annotated_image']
+    else:
+        return False, None, result['annotated_image']
+
+# ==============================================================================
+# --- 7. 主程序入口 ---
 # ==============================================================================
 if __name__ == "__main__":
-    cap = cv2.VideoCapture(CAMERA_INDEX)
-    if not cap.isOpened(): exit()
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH); cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+    # 尝试多个摄像头索引
+    cap = None
+    camera_indices = [CAMERA_INDEX, 0, 1, 2, 3]
+
+    for idx in camera_indices:
+        print(f"尝试摄像头索引: {idx}")
+        cap = cv2.VideoCapture(idx)
+        if cap.isOpened():
+            ret, _ = cap.read()
+            if ret:
+                print(f"✓ 成功打开摄像头索引: {idx}")
+                break
+            cap.release()
+
+    if cap is None or not cap.isOpened():
+        print("❌ 无法找到可用的摄像头")
+        exit()
+
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
     
     current_mode = None
     target_ocr_number = None
