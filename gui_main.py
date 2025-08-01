@@ -20,7 +20,7 @@ from test import (
     find_and_warp_target, task_basic_shapes, task_find_smallest_square_YOLO,
     task_ocr_square_YOLO, CAMERA_MATRIX, DIST_COEFFS, A4_PAPER_REAL_WIDTH_CM,
     DISTANCE_CORRECTION_FACTOR, SIZE_CORRECTION_FACTOR, CAMERA_INDEX,
-    FRAME_WIDTH, FRAME_HEIGHT, model
+    FRAME_WIDTH, FRAME_HEIGHT, MODEL_PATH, NUM_MODEL_PATH
 )
 
 # 导入电流传感器驱动
@@ -615,30 +615,28 @@ class MeasurementGUI:
         
     def _execute_measurement_task(self, warped):
         """执行相应的测量任务"""
-        if self.current_mode == 'basic':
-            result, _ = task_basic_shapes(warped)
-        elif self.current_mode == 'smallest_square':
-            if model is not None:
-                result, _ = task_find_smallest_square_YOLO(warped, model)
-            else:
-                # 返回错误信息而不是直接调用UI更新
-                return {'error': "YOLO模型未加载，无法执行最小正方形检测"}
-        elif self.current_mode == 'ocr':
-            if self.target_ocr_number is not None:
-                if model is not None:
-                    result, _ = task_ocr_square_YOLO(warped, model, self.target_ocr_number)
+        try:
+            if self.current_mode == 'basic':
+                result, _ = task_basic_shapes(warped)
+            elif self.current_mode == 'smallest_square':
+                # 新版本的函数会在内部处理模型加载
+                result, _ = task_find_smallest_square_YOLO(warped)
+            elif self.current_mode == 'ocr':
+                if self.target_ocr_number is not None:
+                    # 新版本的函数会在内部处理模型加载
+                    result, _ = task_ocr_square_YOLO(warped, self.target_ocr_number)
                 else:
                     # 返回错误信息而不是直接调用UI更新
-                    return {'error': "YOLO模型未加载，无法执行OCR识别"}
+                    return {'error': "OCR目标数字未设置"}
+            elif self.current_mode == 'rotation':
+                result, _ = task_basic_shapes(warped)
             else:
-                # 返回错误信息而不是直接调用UI更新
-                return {'error': "OCR目标数字未设置"}
-        elif self.current_mode == 'rotation':
-            result, _ = task_basic_shapes(warped)
-        else:
-            result = None
+                result = None
 
-        return result
+            return result
+        except Exception as e:
+            # 捕获模型加载或其他错误
+            return {'error': f"测量任务执行失败: {str(e)}"}
 
     def _measurement_success(self, distance, size, result, measurement_time):
         """测量成功处理"""

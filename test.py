@@ -1,17 +1,9 @@
 import cv2
 import numpy as np
 import time
-import pytesseract 
 import math
 from itertools import combinations
-# 尝试导入YOLO，如果失败则设为None
-try:
-    from ultralytics import YOLO
-    YOLO_AVAILABLE = True
-except ImportError:
-    print("警告: ultralytics包未安装，YOLO功能将不可用")
-    YOLO = None
-    YOLO_AVAILABLE = False
+from ultralytics import YOLO
 # ==============================================================================
 # --- 0. 辅助几何计算函数 ---
 # ==============================================================================
@@ -78,21 +70,10 @@ WARPED_IMAGE_WIDTH = 594
 WARPED_IMAGE_HEIGHT = 420
 DISTANCE_CORRECTION_FACTOR = 1.0
 SIZE_CORRECTION_FACTOR = 1.0
+# 模型路径，避免全局实例化
+MODEL_PATH = "best.pt"
+NUM_MODEL_PATH = "num.pt"
 
-# 调试模式控制 - GUI模式下应该关闭调试窗口
-DEBUG_MODE = False
-
-# 尝试加载YOLO模型，如果失败则设为None
-if YOLO_AVAILABLE:
-    try:
-        model = YOLO("best.pt")
-        print("YOLO模型加载成功")
-    except Exception as e:
-        print(f"YOLO模型加载失败: {e}")
-        model = None
-else:
-    model = None
-    print("YOLO不可用，模型设为None")
 # ==============================================================================
 # --- 2. AI分割重叠正方形 ---
 # ==============================================================================
@@ -162,7 +143,7 @@ def find_and_warp_target(frame, K, D):
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     
     # 方法2: 改进的固定阈值
-    _, binary = cv2.threshold(blurred, 70, 255, cv2.THRESH_BINARY)
+    _, binary = cv2.threshold(blurred, 67, 255, cv2.THRESH_BINARY)
 
     # 选择效果更好的二值化结果
     binary = binary  # 您可以测试哪个效果更好
@@ -184,8 +165,7 @@ def find_and_warp_target(frame, K, D):
     #binary_inv = cv2.morphologyEx(binary_inv, cv2.MORPH_CLOSE, kernel_final, iterations=1)
     
     
-    if DEBUG_MODE:
-        cv2.imshow("Debug: Binary for Outer Contour", cv2.resize(binary_inv, (960, 540)))
+    cv2.imshow("Debug: Binary for Outer Contour", cv2.resize(binary_inv, (960, 540)))
 
     # --- 查找轮廓，现在应该能找到黑框的外轮廓 ---
     contours, _ = cv2.findContours(binary_inv, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -196,14 +176,14 @@ def find_and_warp_target(frame, K, D):
     # 按面积排序
     contours = sorted(contours, key=cv2.contourArea, reverse=True)
     
-    print(f"找到 {len(contours)} 个轮廓")
+    print("找到 {} 个轮廓".format(len(contours)))
 
     for i, c in enumerate(contours):
         area = cv2.contourArea(c)
         
         # 黑边框的外轮廓应该是很大的轮廓
         if area < 100000:  # 可以根据实际情况调整
-            print(f"轮廓 {i}: 面积太小 {area:.0f}")
+            print("轮廓 {}: 面积太小 {:.0f}".format(i, area))
             continue
 
         # 四边形检测
@@ -214,7 +194,7 @@ def find_and_warp_target(frame, K, D):
         approx = cv2.approxPolyDP(c, 0.02 * perimeter, True)
         
         if len(approx) == 4:
-            print(f"✓ 找到四边形黑框外轮廓，面积: {area:.0f}")
+            print("✓ 找到四边形黑框外轮廓，面积: {:.0f}".format(area))
             
             target_contour = approx
             
@@ -226,8 +206,7 @@ def find_and_warp_target(frame, K, D):
             # 绘制调试信息
             cv2.drawContours(debug_frame, [target_contour], -1, (0, 255, 0), 5)
             
-            if DEBUG_MODE:
-                cv2.imshow("Debug: Black Frame Outer Detection", cv2.resize(debug_frame, (960, 540)))
+            cv2.imshow("Debug: Black Frame Outer Detection", cv2.resize(debug_frame, (960, 540)))
 
             # 透视变换
             sorted_vertices = order_points(target_contour.reshape(4, 2))
@@ -290,10 +269,13 @@ def task_basic_shapes(warped_image):
     
     return None, warped_image
 
-def task_find_smallest_square_YOLO(warped_image, yolo_model):
+def task_find_smallest_square_YOLO(warped_image):
     """
     发挥部分 1 & 2: 使用YOLO找到所有正方形并返回最小的那个。
     """
+    # 在函数内部实例化模型，避免线程安全问题
+    yolo_model = YOLO(MODEL_PATH)
+    
     cm_per_pixel = A4_PAPER_REAL_WIDTH_CM / warped_image.shape[1]
     
     # Get all detected squares from the core YOLO function
@@ -303,16 +285,16 @@ def task_find_smallest_square_YOLO(warped_image, yolo_model):
         print("  - YOLO model found no squares.")
         return None, warped_image
         
-    print(f"  - YOLO detected {len(all_squares)} square(s)")
+    print("  - YOLO detected {} square(s)".format(len(all_squares)))
         
     # Find the square with the minimum side length
     smallest_square = min(all_squares, key=lambda s: s['side_len_px'])
     
     final_size_cm = smallest_square['side_len_px'] * cm_per_pixel
     
-    print(f"--- Final Result (YOLO) ---")
-    print(f"  - Found {len(all_squares)} square(s).")
-    print(f"  - Smallest square size: {final_size_cm:.2f} cm")
+    print("--- Final Result (YOLO) ---")
+    print("  - Found {} square(s).".format(len(all_squares)))
+    print("  - Smallest square size: {:.2f} cm".format(final_size_cm))
 
     # Draw all detected squares for visualization
     for i, square in enumerate(all_squares):
@@ -324,7 +306,7 @@ def task_find_smallest_square_YOLO(warped_image, yolo_model):
         # 标注序号和大小
         center = np.mean(points, axis=0).astype(int)
         size_cm = square['side_len_px'] * cm_per_pixel
-        cv2.putText(warped_image, f"{i+1}: {size_cm:.1f}cm", tuple(center - np.array([25, 0])), 
+        cv2.putText(warped_image, "{}: {:.1f}cm".format(i+1, size_cm), tuple(center - np.array([25, 0])), 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 0, 255), 1)
         
     # Highlight the smallest one
@@ -339,11 +321,14 @@ def task_find_smallest_square_YOLO(warped_image, yolo_model):
     return {'size_cm': final_size_cm, 'type': 'YOLO-Detected Square'}, warped_image
 
 
-def task_ocr_square_YOLO(warped_image, yolo_model, target_number_str):
+def task_ocr_square_YOLO(warped_image, target_number_str):
     """
-    发挥部分 3: 使用YOLO定位所有正方形，然后对每个进行OCR。
-    (版本2：强化了OCR预处理和配置，以提高单数字识别率)
+    发挥部分 3: 使用YOLO定位所有正方形，然后对每个进行数字分类识别。
     """
+    # 在函数内部实例化模型，避免线程安全问题
+    yolo_model = YOLO(MODEL_PATH)
+    num_model = YOLO(NUM_MODEL_PATH)
+    
     cm_per_pixel = A4_PAPER_REAL_WIDTH_CM / warped_image.shape[1]
     
     all_squares = task_find_squares_with_yolo(warped_image, yolo_model)
@@ -352,7 +337,7 @@ def task_ocr_square_YOLO(warped_image, yolo_model, target_number_str):
         print("  - YOLO model found no squares to OCR.")
         return None, warped_image
         
-    print(f"  - YOLO detected {len(all_squares)} square(s)")
+    print("  - YOLO detected {} square(s)".format(len(all_squares)))
         
     gray_warped = cv2.cvtColor(warped_image, cv2.COLOR_BGR2GRAY)
 
@@ -362,96 +347,64 @@ def task_ocr_square_YOLO(warped_image, yolo_model, target_number_str):
         points = square['box_points'].astype(np.int32)
         cv2.polylines(annotated_image, [points], True, (255, 0, 0), 2)
         center = np.mean(points, axis=0).astype(int)
-        cv2.putText(annotated_image, f"S{i+1}", tuple(center), 
+        cv2.putText(annotated_image, "S{}".format(i+1), tuple(center), 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 100, 0), 2)
-        print(f"    Square {i+1}: confidence={square['confidence']:.2f}, size={square['side_len_px']:.1f}px")
+        print("    Square {}: confidence={:.2f}, size={:.1f}px".format(i+1, square['confidence'], square['side_len_px']))
 
-    # 核心OCR识别流程
+    # 使用YOLO模型num_model检测数字
     for i, square in enumerate(all_squares):
         box_points = square['box_points']
-        
-        # --- 图像校正 --- (这部分逻辑保持不变，它做得很好)
+        # 图像校正
         src_pts = order_points(box_points)
         w_px, h_px = square['side_len_px'], square['side_len_px']
         dst_pts = np.array([[0, 0], [w_px - 1, 0], [w_px - 1, h_px - 1], [0, h_px - 1]], dtype="float32")
         M = cv2.getPerspectiveTransform(src_pts, dst_pts)
-        unrotated_square_roi = cv2.warpPerspective(gray_warped, M, (int(w_px), int(h_px)))
+        unrotated_square_roi = cv2.warpPerspective(warped_image, M, (int(w_px), int(h_px)))
 
-        # ==================== OCR 预处理强化 Start ====================
+        # 显示校正后的正方形图像用于调试
+        display_roi = cv2.resize(unrotated_square_roi, (200, 200), interpolation=cv2.INTER_NEAREST)
+        cv2.imshow("Square {} - Original ROI".format(i+1), display_roi)
         
-        # 1. 颜色反转和二值化：这是关键的第一步。
-        #    您之前的 THRESH_BINARY_INV + THRESH_OTSU 是正确的，我们继续使用。
-        _, ocr_ready = cv2.threshold(unrotated_square_roi, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-        
-        # 2. 寻找最大轮廓并裁剪：这是为了去除因透视变换产生的多余黑边，只保留数字本身。
-        contours, _ = cv2.findContours(ocr_ready, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if contours:
-            # 找到最大的轮廓，也就是我们的数字
-            largest_contour = max(contours, key=cv2.contourArea)
-            x, y, w, h = cv2.boundingRect(largest_contour)
-            
-            # 裁剪出只包含数字的最小矩形区域
-            digit_only = ocr_ready[y:y+h, x:x+w]
+        # 用数字检测模型num_model检测数字
+        results = num_model(unrotated_square_roi, verbose=False)
+        recognized_text = None
+        confidence = 0.0
+        if results and len(results) > 0:
+            result = results[0]
+            if hasattr(result, 'probs') and result.probs is not None:
+                top1_idx = result.probs.top1
+                confidence = result.probs.top1conf.item()
+                recognized_text = str(top1_idx)
+                print("  - Square {} Classification Result: '{}' (confidence: {:.3f})".format(i+1, recognized_text, confidence))
+                if confidence <= 0.5:
+                    recognized_text = "?"
+            else:
+                print("    No classification probabilities found")
         else:
-            # 如果没有找到轮廓，就使用原图，避免崩溃
-            digit_only = ocr_ready
+            print("    Classification model returned no results")
+        
+        # 等待用户查看当前正方形的数字识别结果
+        print("  - Press any key to continue to next square...")
+        cv2.waitKey(0)
+        cv2.destroyWindow("Square {} - Original ROI".format(i+1))
 
-        # 3. 调整尺寸并添加边框：这是为了让字符大小符合Tesseract的“最佳实践”。
-        #    Tesseract偏爱高度在30-50像素的字符，且周围有留白。
-        
-        TARGET_CHAR_HEIGHT = 40  # 设定一个理想的字符高度
-        
-        # 计算缩放比例并调整尺寸
-        scale = TARGET_CHAR_HEIGHT / digit_only.shape[0] if digit_only.shape[0] > 0 else 1.0
-        resized_w = int(digit_only.shape[1] * scale)
-        resized_h = int(digit_only.shape[0] * scale)
-        resized_digit = cv2.resize(digit_only, (resized_w, resized_h), interpolation=cv2.INTER_CUBIC)
-
-        # 添加一个10像素的白色边框（因为我们的数字是黑色的）
-        padding = 15
-        ocr_final_input = cv2.copyMakeBorder(resized_digit, padding, padding, padding, padding, 
-                                             cv2.BORDER_CONSTANT, value=[0, 0, 0]) # 黑色背景，所以边框是黑色
-        
-        # ===================== OCR 预处理强化 End ======================
-
-        # --- Tesseract 配置优化 ---
-        # PSM 7:  将图像视为单个文本行。
-        # PSM 8:  将图像视为单个单词。
-        # PSM 10: 将图像视为单个字符。  <-- 这是最适合我们场景的模式！
-        # PSM 13: 原始Tesseract模式，仅使用LSTM。对于单个字符有时效果也很好。
-        
-        # 我们将尝试两种最有效的配置
-        custom_config_10 = r'--oem 3 --psm 6 -c tessedit_char_whitelist=0123456789'
-        custom_config_7 = r'--oem 3 --psm 6 -c tessedit_char_whitelist=0123456789'
-        
-        recognized_text = pytesseract.image_to_string(ocr_final_input, config=custom_config_10, lang='eng').strip()
-        
-        # 如果PSM 10失败，尝试PSM 7作为备用方案
-        if not recognized_text:
-            print("  - PSM 10 failed, trying PSM 7 as fallback...")
-            recognized_text = pytesseract.image_to_string(ocr_final_input, config=custom_config_7, lang='eng').strip()
-        
-        print(f"  - Square {i+1} OCR Result: '{recognized_text}'")
-        
-        # --- 后续逻辑保持不变 ---
+        # 绘制识别结果
         points = box_points.astype(np.int32)
         text_pos = tuple(points[0] + np.array([10, -10]))
-        cv2.putText(annotated_image, f"'{recognized_text}'", text_pos, 
+        cv2.putText(annotated_image, "'{}'".format(recognized_text if recognized_text else '?'), text_pos, 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 2)
-        
+
         if recognized_text == target_number_str:
-            print(f"  >>> MATCH FOUND! Square {i+1} is the target square.")
+            print("  >>> MATCH FOUND! Square {} is the target square.".format(i+1))
             final_size_cm = square['side_len_px'] * cm_per_pixel
             cv2.polylines(annotated_image, [points], True, (0, 255, 0), 4)
             center = np.mean(points, axis=0).astype(int)
             cv2.putText(annotated_image, "TARGET", tuple(center - np.array([30, 10])), 
                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
-            
-            return {'type': 'YOLO+OCR Square', 'number': recognized_text, 'size_cm': final_size_cm}, annotated_image
-            
-    print(f"  - No square with number '{target_number_str}' was found.")
-    return None, annotated_image
+            return {'type': 'YOLO+Classification Square', 'number': recognized_text, 'size_cm': final_size_cm}, annotated_image
 
+    print("  - No square with number '{}' was found.".format(target_number_str))
+    return None, annotated_image
 # ==============================================================================
 # --- 5. 主程序入口 ---
 # ==============================================================================
@@ -480,14 +433,14 @@ if __name__ == "__main__":
         if not ret: break
         
         display_frame = cv2.resize(frame, (960, 540))
-        mode_text = f"Mode: {current_mode if current_mode else 'None'}"
+        mode_text = "Mode: {}".format(current_mode if current_mode else 'None')
         cv2.putText(display_frame, mode_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 0), 2)
 
         key = cv2.waitKey(1) & 0xFF
 
         if key == ord('1'): current_mode = 'basic'; print(">> 已切换到 [基本测量] 模式. 按 's' 开始.")
         elif key == ord('2'): current_mode = 'smallest_square'; print(">> 已切换到 [找最小正方形] 模式. 按 's' 开始.")
-        elif key == ord('3'): current_mode = 'ocr'; target_ocr_number = input(">> [OCR模式] 请输入要查找的数字编号 (0-9): "); print(f"目标编号已设为 '{target_ocr_number}'. 按 's' 开始.")
+        elif key == ord('3'): current_mode = 'ocr'; target_ocr_number = input(">> [OCR模式] 请输入要查找的数字编号 (0-9): "); print("目标编号已设为 '{}'. 按 's' 开始.".format(target_ocr_number))
         elif key == ord('4'):
             print(">> [旋转测量模式] 说明: 本系统的透视校正算法已包含旋转处理功能。")
             print("   请直接选择模式 [1], [2], 或 [3] 来测量旋转的目标物即可。")
@@ -497,53 +450,131 @@ if __name__ == "__main__":
                 print("!! 请先按 1, 2, 或 3 选择一个任务模式 !!")
                 continue
 
-            print("\n==================== NEW MEASUREMENT ====================")
-            warped, pixel_width, vertices = find_and_warp_target(frame, CAMERA_MATRIX, DIST_COEFFS)
+            print("\n==================== 开始10次有效测量 ====================")
+            valid_measurements = []
+            all_measurements = []
+            measurement_count = 0
+            saved_images = []
 
-            if warped is not None:
-                raw_distance_D_cm = (A4_PAPER_REAL_WIDTH_CM * CAMERA_MATRIX[0, 0]) / pixel_width
-                final_distance_D_cm = raw_distance_D_cm * DISTANCE_CORRECTION_FACTOR
-                print(f"--- Distance D: {final_distance_D_cm:.2f} cm ---")
+            while len(valid_measurements) < 10:
+                measurement_count += 1
+                print("\n--- 第 {} 次测量 ---".format(measurement_count))
                 
-                result, debug_warped = None, warped
+                ret, frame = cap.read()
+                if not ret:
+                    print("!! 无法获取图像，跳过本次测量")
+                    continue
+                    
+                warped, pixel_width, vertices = find_and_warp_target(frame, CAMERA_MATRIX, DIST_COEFFS)
 
-                if current_mode == 'basic':
-                    result, debug_warped = task_basic_shapes(warped)
-                    if result: print(f"  > Found {result['type']}, Size x: {result['size_cm'] * SIZE_CORRECTION_FACTOR:.2f} cm")
-                
-                elif current_mode == 'smallest_square':
-                    if model:
-                        print("here")
-                        result, debug_warped = task_find_smallest_square_YOLO(warped,model)
-                        if result: print(f"  > Found Smallest Square, Size x: {result['size_cm']:.2f} cm")
+                if warped is not None:
+                    raw_distance_D_cm = (A4_PAPER_REAL_WIDTH_CM * CAMERA_MATRIX[0, 0]) / pixel_width
+                    final_distance_D_cm = raw_distance_D_cm * DISTANCE_CORRECTION_FACTOR
+                    print("--- Distance D: {:.2f} cm ---".format(final_distance_D_cm))
+                    
+                    result, debug_warped = None, warped
+
+                    if current_mode == 'basic':
+                        result, debug_warped = task_basic_shapes(warped)
+                        if result: 
+                            size_cm = result['size_cm'] * SIZE_CORRECTION_FACTOR
+                            print("  > Found {}, Size x: {:.2f} cm".format(result['type'], size_cm))
+                    
+                    elif current_mode == 'smallest_square':
+                        try:
+                            result, debug_warped = task_find_smallest_square_YOLO(warped)
+                            if result: 
+                                size_cm = result['size_cm']
+                                print("  > Found Smallest Square, Size x: {:.2f} cm".format(size_cm))
+                        except Exception as e:
+                            print("!! YOLO model loading failed: {}".format(str(e)))
+                            continue
+
+                    elif current_mode == 'ocr':
+                        try:
+                            result, debug_warped = task_ocr_square_YOLO(warped, target_ocr_number)
+                            if result: 
+                                size_cm = result['size_cm']
+                                print("  > Found Target '{}', Size x: {:.2f} cm".format(result['number'], size_cm))
+                        except Exception as e:
+                            print("!! YOLO model loading failed: {}".format(str(e)))
+                            continue
+
+                    if result:
+                        measurement_data = {
+                            'distance': final_distance_D_cm,
+                            'size': size_cm,
+                            'type': result.get('type', 'unknown'),
+                            'image': debug_warped.copy()
+                        }
+                        all_measurements.append(measurement_data)
+                        
+                        # 判断是否为有效测量
+                        is_valid = True
+                        if len(all_measurements) >= 2:  # 至少有2个数据才能比较
+                            # 计算与其他测量的误差
+                            distance_errors = []
+                            size_errors = []
+                            for prev_measurement in all_measurements[:-1]:  # 除了当前测量的所有之前测量
+                                distance_error = abs(measurement_data['distance'] - prev_measurement['distance'])
+                                size_error = abs(measurement_data['size'] - prev_measurement['size'])
+                                distance_errors.append(distance_error)
+                                size_errors.append(size_error)
+                            
+                            # 检查误差是否超过阈值
+                            max_distance_error = max(distance_errors) if distance_errors else 0
+                            max_size_error = max(size_errors) if size_errors else 0
+                            
+                            if max_distance_error > 3.0:  # 距离误差超过3cm
+                                print("  ! 距离误差过大 ({:.2f}cm)，本次测量无效".format(max_distance_error))
+                                is_valid = False
+                            elif max_size_error > 0.7:  # 边长误差超过7mm
+                                print("  ! 尺寸误差过大 ({:.2f}cm)，本次测量无效".format(max_size_error))
+                                is_valid = False
+                        
+                        if is_valid:
+                            valid_measurements.append(measurement_data)
+                            print("  ✓ 有效测量 {}/10".format(len(valid_measurements)))
+                            
+                            # 保存第3张图片
+                            if len(valid_measurements) == 3:
+                                cv2.imwrite("measurement_3.jpg", debug_warped)
+                                print("  ★ 已保存第3张测量图片为 measurement_3.jpg")
+                        else:
+                            print("  ✗ 无效测量，继续下一次")
                     else:
-                        print("!! YOLO model not loaded. Cannot perform this task.")
-                    #result, debug_warped = task_DEBUG_draw_corners(warped)
-
-                    #result, debug_warped = task_find_by_corners(warped)
-                    #if result: print(f"  > Found Smallest {result['type']}, Size x: {result['size_cm'] * SIZE_CORRECTION_FACTOR:.2f} cm")
-
-                elif current_mode == 'ocr':
-                    if model:
-                        result, debug_warped = task_ocr_square_YOLO(warped, model, target_ocr_number)
-                        if result: print(f"  > Found Target '{result['number']}', Size x: {result['size_cm']:.2f} cm")
-                    else:
-                        print("!! YOLO model not loaded. Cannot perform this task.")
-                    #result, debug_warped = task_ocr_square_robust(warped, target_ocr_number)
-                    #if result: print(f"  > Found Target '{result['number']}', Size x: {result['size_cm'] * SIZE_CORRECTION_FACTOR:.2f} cm")
-
-                if DEBUG_MODE:
-                    cv2.imshow("Warped Image (鸟瞰图)", debug_warped)
-                
-                if not result:
-                     print("  > !! 在A4纸内部未找到符合当前任务的目标物 !!")
-            else:
-                print("!! 测量失败: 未能在视野中稳定地找到A4纸目标。")
+                        print("  > !! 在A4纸内部未找到符合当前任务的目标物 !!")
+                else:
+                    print("!! 测量失败: 未能在视野中稳定地找到A4纸目标。")
+                    
+                # 短暂延时避免连续测量
+                cv2.waitKey(100)
+            
+            # 计算平均值和标准差
+            distances = [m['distance'] for m in valid_measurements]
+            sizes = [m['size'] for m in valid_measurements]
+            
+            avg_distance = sum(distances) / len(distances)
+            avg_size = sum(sizes) / len(sizes)
+            
+            distance_std = (sum([(d - avg_distance)**2 for d in distances]) / len(distances))**0.5
+            size_std = (sum([(s - avg_size)**2 for s in sizes]) / len(sizes))**0.5
+            
+            print("\n==================== 10次有效测量完成 ====================")
+            print("距离 D: 平均值 = {:.2f} cm, 标准差 = {:.2f} cm".format(avg_distance, distance_std))
+            print("尺寸: 平均值 = {:.2f} cm, 标准差 = {:.2f} cm".format(avg_size, size_std))
+            print("第3张测量图片已保存为 measurement_3.jpg")
+            
+            # 显示第3张图片
+            if len(valid_measurements) >= 3:
+                cv2.imshow("第3次有效测量结果", valid_measurements[2]['image'])
+                print("按任意键关闭第3张图片显示...")
+                cv2.waitKey(0)
+                cv2.destroyWindow("第3次有效测量结果")
 
         if key == 27: break
             
-        if DEBUG_MODE:
-            cv2.imshow("Live Feed", display_frame)
+        cv2.imshow("Live Feed", display_frame)
 
     cap.release()
     cv2.destroyAllWindows()
