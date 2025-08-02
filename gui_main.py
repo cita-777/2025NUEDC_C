@@ -373,6 +373,10 @@ class MeasurementGUI:
         self.digit_preprocessor = get_digit_preprocessor()
         self.preprocessing_enabled = True  # 默认启用预处理
         
+        # 标定值相关
+        self.calibration_1 = 0.0  # 基础模式距离标定值
+        self.calibration_2 = 0.0  # YOLO模式距离标定值
+        
     def _setup_components(self):
         """初始化所有组件"""
         self.setup_ui()
@@ -427,40 +431,118 @@ class MeasurementGUI:
         threshold_frame = tk.Frame(left_frame, bg=Config.COLORS['white'])
         threshold_frame.pack(pady=(2, 0))
 
+        # 阈值控制 - 标签和按钮在同一行
+        threshold_control_frame = tk.Frame(threshold_frame, bg=Config.COLORS['white'])
+        threshold_control_frame.pack(pady=(0, 2))
+
         # 阈值显示标签
         self.threshold_label = tk.Label(
-            threshold_frame, text=f"阈值: {self.image_processor.get_threshold():.1f}",
+            threshold_control_frame, text=f"阈值: {self.image_processor.get_threshold():.1f}",
             font=('Arial', 9, 'bold'),
             bg=Config.COLORS['white'],
             fg=Config.COLORS['text']
         )
-        self.threshold_label.pack(pady=(0, 2))
-
-        # 阈值控制按钮
-        button_frame = tk.Frame(threshold_frame, bg=Config.COLORS['white'])
-        button_frame.pack()
+        self.threshold_label.pack(side=tk.LEFT, padx=(0, 5))
 
         # 减少阈值按钮
         self.threshold_minus_btn = tk.Button(
-            button_frame, text="-",
-            font=('Arial', 12, 'bold'),
+            threshold_control_frame, text="-",
+            font=('Arial', 10, 'bold'),
             bg=Config.COLORS['error'], fg='white',
-            width=3, height=1,
+            width=2, height=1,
             command=self.decrease_threshold,
-            relief=tk.RAISED, bd=2
+            relief=tk.RAISED, bd=1
         )
-        self.threshold_minus_btn.pack(side=tk.LEFT, padx=(0, 5))
+        self.threshold_minus_btn.pack(side=tk.LEFT, padx=(0, 1))
 
         # 增加阈值按钮
         self.threshold_plus_btn = tk.Button(
-            button_frame, text="+",
-            font=('Arial', 12, 'bold'),
+            threshold_control_frame, text="+",
+            font=('Arial', 10, 'bold'),
             bg=Config.COLORS['success'], fg='white',
-            width=3, height=1,
+            width=2, height=1,
             command=self.increase_threshold,
-            relief=tk.RAISED, bd=2
+            relief=tk.RAISED, bd=1
         )
-        self.threshold_plus_btn.pack(side=tk.LEFT, padx=(5, 0))
+        self.threshold_plus_btn.pack(side=tk.LEFT, padx=(1, 0))
+
+        # 标定1控制区域
+        calibration1_frame = tk.Frame(threshold_frame, bg=Config.COLORS['white'])
+        calibration1_frame.pack(pady=(5, 0))
+
+        # 标定1控制 - 标签和按钮在同一行
+        calibration1_control_frame = tk.Frame(calibration1_frame, bg=Config.COLORS['white'])
+        calibration1_control_frame.pack(pady=(0, 2))
+
+        # 标定1显示标签
+        self.calibration1_label = tk.Label(
+            calibration1_control_frame, text=f"标定1: {self.calibration_1:.1f}",
+            font=('Arial', 9, 'bold'),
+            bg=Config.COLORS['white'],
+            fg=Config.COLORS['text']
+        )
+        self.calibration1_label.pack(side=tk.LEFT, padx=(0, 5))
+
+        # 减少标定1按钮
+        self.calibration1_minus_btn = tk.Button(
+            calibration1_control_frame, text="-",
+            font=('Arial', 10, 'bold'),
+            bg=Config.COLORS['error'], fg='white',
+            width=2, height=1,
+            command=self.decrease_calibration_1,
+            relief=tk.RAISED, bd=1
+        )
+        self.calibration1_minus_btn.pack(side=tk.LEFT, padx=(0, 1))
+
+        # 增加标定1按钮
+        self.calibration1_plus_btn = tk.Button(
+            calibration1_control_frame, text="+",
+            font=('Arial', 10, 'bold'),
+            bg=Config.COLORS['success'], fg='white',
+            width=2, height=1,
+            command=self.increase_calibration_1,
+            relief=tk.RAISED, bd=1
+        )
+        self.calibration1_plus_btn.pack(side=tk.LEFT, padx=(1, 0))
+
+        # 标定2控制区域
+        calibration2_frame = tk.Frame(threshold_frame, bg=Config.COLORS['white'])
+        calibration2_frame.pack(pady=(5, 0))
+
+        # 标定2控制 - 标签和按钮在同一行
+        calibration2_control_frame = tk.Frame(calibration2_frame, bg=Config.COLORS['white'])
+        calibration2_control_frame.pack(pady=(0, 2))
+
+        # 标定2显示标签
+        self.calibration2_label = tk.Label(
+            calibration2_control_frame, text=f"标定2: {self.calibration_2:.1f}",
+            font=('Arial', 9, 'bold'),
+            bg=Config.COLORS['white'],
+            fg=Config.COLORS['text']
+        )
+        self.calibration2_label.pack(side=tk.LEFT, padx=(0, 5))
+
+        # 减少标定2按钮
+        self.calibration2_minus_btn = tk.Button(
+            calibration2_control_frame, text="-",
+            font=('Arial', 10, 'bold'),
+            bg=Config.COLORS['error'], fg='white',
+            width=2, height=1,
+            command=self.decrease_calibration_2,
+            relief=tk.RAISED, bd=1
+        )
+        self.calibration2_minus_btn.pack(side=tk.LEFT, padx=(0, 1))
+
+        # 增加标定2按钮
+        self.calibration2_plus_btn = tk.Button(
+            calibration2_control_frame, text="+",
+            font=('Arial', 10, 'bold'),
+            bg=Config.COLORS['success'], fg='white',
+            width=2, height=1,
+            command=self.increase_calibration_2,
+            relief=tk.RAISED, bd=1
+        )
+        self.calibration2_plus_btn.pack(side=tk.LEFT, padx=(1, 0))
 
         # 摄像头状态
         self.camera_status_label = tk.Label(
@@ -484,6 +566,51 @@ class MeasurementGUI:
         new_threshold = self.image_processor.decrease_threshold()
         self.threshold_label.config(text=f"阈值: {new_threshold:.1f}")
         print(f"阈值减少到: {new_threshold:.1f}")
+
+    def increase_calibration_1(self):
+        """增加标定1"""
+        self.calibration_1 += 0.2
+        self.calibration1_label.config(text=f"标定1: {self.calibration_1:.1f}")
+        print(f"标定1增加到: {self.calibration_1:.1f}")
+
+    def decrease_calibration_1(self):
+        """减少标定1"""
+        self.calibration_1 -= 0.2
+        self.calibration1_label.config(text=f"标定1: {self.calibration_1:.1f}")
+        print(f"标定1减少到: {self.calibration_1:.1f}")
+
+    def increase_calibration_2(self):
+        """增加标定2"""
+        self.calibration_2 += 0.2
+        self.calibration2_label.config(text=f"标定2: {self.calibration_2:.1f}")
+        print(f"标定2增加到: {self.calibration_2:.1f}")
+
+    def decrease_calibration_2(self):
+        """减少标定2"""
+        self.calibration_2 -= 0.2
+        self.calibration2_label.config(text=f"标定2: {self.calibration_2:.1f}")
+        print(f"标定2减少到: {self.calibration_2:.1f}")
+
+    def _apply_calibration(self, distance: float) -> float:
+        """根据当前测量模式应用标定值"""
+        if self.current_mode == "basic":
+            # 基础模式使用标定1
+            calibrated_distance = distance + self.calibration_1
+            print(f"基础模式应用标定1: {distance:.2f} + {self.calibration_1:.1f} = {calibrated_distance:.2f}")
+            return calibrated_distance
+        elif self.current_mode == "smallest_square":
+            # YOLO模式使用标定2
+            calibrated_distance = distance + self.calibration_2
+            print(f"YOLO模式应用标定2: {distance:.2f} + {self.calibration_2:.1f} = {calibrated_distance:.2f}")
+            return calibrated_distance
+        elif self.current_mode == "ocr":
+            # OCR模式也使用标定2
+            calibrated_distance = distance + self.calibration_2
+            print(f"OCR模式应用标定2: {distance:.2f} + {self.calibration_2:.1f} = {calibrated_distance:.2f}")
+            return calibrated_distance
+        else:
+            # 其他模式不应用标定
+            return distance
 
     def toggle_preprocessing(self):
         """切换预处理开关"""
@@ -1196,7 +1323,10 @@ class MeasurementGUI:
 
     def _measurement_success_standardized(self, result):
         """标准化测量成功处理"""
-        self.distance_label.config(text=f"{result.avg_distance_cm:.2f} cm")
+        # 应用标定值
+        calibrated_distance = self._apply_calibration(result.avg_distance_cm)
+        
+        self.distance_label.config(text=f"{calibrated_distance:.2f} cm")
         self.size_label.config(text=f"{result.avg_size_cm:.2f} cm")
         self.type_label.config(text=result.measurement_type or '--')
         self.time_label.config(text=f"{result.total_time_seconds:.2f} s")
@@ -1233,7 +1363,10 @@ class MeasurementGUI:
 
     def _measurement_success(self, distance, size, result, measurement_time):
         """测量成功处理（兼容旧接口）"""
-        self.distance_label.config(text=f"{distance:.2f} cm")
+        # 应用标定值
+        calibrated_distance = self._apply_calibration(distance)
+        
+        self.distance_label.config(text=f"{calibrated_distance:.2f} cm")
         self.size_label.config(text=f"{size:.2f} cm")
         self.type_label.config(text=result.get('type', '--'))
         self.time_label.config(text=f"{measurement_time:.2f} s")
