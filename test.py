@@ -13,6 +13,9 @@ from vision_core import (
     DISTANCE_CORRECTION_FACTOR, SIZE_CORRECTION_FACTOR, MODEL_PATH, NUM_MODEL_PATH
 )
 
+# 导入新的模块化接口
+from camera_manager import create_camera_manager
+
 # 导入新的标准化测量模块
 from measurement_core import (
     StandardizedMeasurement, MeasurementConfig,
@@ -611,31 +614,10 @@ def create_ocr_results_display(warped_image, target_digit, confidence_threshold=
 # --- 7. 主程序入口 ---
 # ==============================================================================
 if __name__ == "__main__":
-    # 尝试多个摄像头索引
-    cap = None
-    camera_indices = [CAMERA_INDEX, 0, 1, 2, 3]
+    # 使用新的摄像头管理器
+    camera_manager = create_camera_manager()
 
-    for idx in camera_indices:
-        print(f"尝试摄像头索引: {idx}")
-        cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
-        if cap.isOpened():
-            # USU Camera专用配置
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('M','J','P','G'))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
-            cap.set(cv2.CAP_PROP_FPS, 30)
-            
-            # USU摄像头预热
-            for _ in range(5):
-                cap.grab()
-                
-            ret, _ = cap.read()
-            if ret:
-                print(f"✓ 成功打开摄像头索引: {idx}")
-                break
-            cap.release()
-
-    if cap is None or not cap.isOpened():
+    if not camera_manager.is_opened:
         print("❌ 无法找到可用的摄像头")
         exit()
     
@@ -655,7 +637,7 @@ if __name__ == "__main__":
     print_menu()
 
     while True:
-        ret, frame = cap.read()
+        ret, frame = camera_manager.read_frame()
         if not ret: break
         
         display_frame = cv2.resize(frame, (960, 540))
@@ -695,7 +677,7 @@ if __name__ == "__main__":
 
             # 执行标准化测量
             result = perform_standardized_measurement(
-                cap, current_mode, target_ocr_number, config, progress_callback
+                camera_manager.cap, current_mode, target_ocr_number, config, progress_callback
             )
 
             # 处理测量结果
@@ -705,7 +687,7 @@ if __name__ == "__main__":
                 # 保存第3张图片（如果有足够的测量）
                 if len(result.measurements) >= 3:
                     # 重新获取一帧来保存图片
-                    ret, frame = cap.read()
+                    ret, frame = camera_manager.read_frame()
                     if ret:
                         warped, _, _ = find_and_warp_target(frame, CAMERA_MATRIX, DIST_COEFFS, gui_mode=False, enable_fallback=True)
                         if warped is not None:
@@ -760,7 +742,7 @@ if __name__ == "__main__":
                 if current_mode == 'ocr' and target_ocr_number:
                     print("\n🔍 测量失败，但仍显示OCR识别结果...")
                     # 重新获取一帧来显示识别结果
-                    ret, frame = cap.read()
+                    ret, frame = camera_manager.read_frame()
                     if ret:
                         warped, _, _ = find_and_warp_target(frame, CAMERA_MATRIX, DIST_COEFFS, gui_mode=False, enable_fallback=True)
                         if warped is not None:
@@ -794,5 +776,5 @@ if __name__ == "__main__":
             
         cv2.imshow("Live Feed", display_frame)
 
-    cap.release()
+    camera_manager.release()
     cv2.destroyAllWindows()

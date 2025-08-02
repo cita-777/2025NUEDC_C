@@ -23,13 +23,13 @@ from PIL import Image, ImageTk
 from vision_core import (
     find_and_warp_target, CAMERA_MATRIX, DIST_COEFFS, A4_PAPER_REAL_WIDTH_CM,
     DISTANCE_CORRECTION_FACTOR, SIZE_CORRECTION_FACTOR, CAMERA_INDEX,
-    FRAME_WIDTH, FRAME_HEIGHT
+    FRAME_WIDTH, FRAME_HEIGHT, DEFAULT_THRESHOLD, apply_threshold_processing
 )
 
-# 导入测量功能模块
-from test import (
-    task_basic_shapes, task_find_smallest_square_YOLO, recognize_digit_in_image
-)
+# 导入新的模块化接口
+from camera_manager import CameraManager
+from image_processing import ImageProcessor
+from measurement_interface import get_measurement_interface, perform_single_measurement
 
 # 导入新的标准化测量模块
 from measurement_core import (
@@ -113,7 +113,8 @@ class ParallelMeasurementManager:
         """启动线程池"""
         if self.executor is None:
             self.executor = ThreadPoolExecutor(max_workers=self.max_workers)
-            print(f"🔧 启动并行测量管理器，最大工作线程数: {self.max_workers}")
+            # 简化日志输出
+            print(f"🔧 启动多线程管理器")
 
     def stop(self, wait_timeout: float = 3.0):
         """停止线程池
@@ -177,7 +178,9 @@ class ParallelMeasurementManager:
     def _execute_single_measurement(self, task: ParallelMeasurementTask) -> ParallelMeasurementResult:
         """执行单次测量（在工作线程中运行）"""
         start_time = time.time()
-        print(f"🔧 开始执行测量任务 {task.task_id} (模式: {task.mode})")
+        # 简化日志输出，只显示前3个任务
+        if task.task_id <= 3:
+            print(f"🔧 执行测量任务 {task.task_id}")
         
         try:
             # 导入测量函数（延迟导入避免循环依赖）
@@ -198,7 +201,7 @@ class ParallelMeasurementManager:
             )
 
             execution_time = time.time() - start_time
-            print(f"🔧 测量任务 {task.task_id} 执行完成，耗时 {execution_time:.2f}s, 成功: {result.success}")
+            # 简化日志输出，移除详细的执行信息
 
             return ParallelMeasurementResult(
                 task_id=task.task_id,
@@ -213,7 +216,9 @@ class ParallelMeasurementManager:
         except Exception as e:
             execution_time = time.time() - start_time
             error_msg = f"并行测量异常: {str(e)}"
-            print(f"❌ 测量任务 {task.task_id} 执行异常，耗时 {execution_time:.2f}s: {error_msg}")
+            # 简化异常日志输出
+            if task.task_id <= 3:  # 只显示前3个任务的异常
+                print(f"❌ 测量任务 {task.task_id} 异常: {str(e)}")
             
             return ParallelMeasurementResult(
                 task_id=task.task_id,
@@ -325,17 +330,19 @@ class MeasurementGUI:
         
     def _init_variables(self):
         """初始化变量"""
-        # 摄像头相关
-        self.cap = None
+        # 摄像头相关 - 使用新的摄像头管理器
+        self.camera_manager = CameraManager()
         self.camera_running = False
         self.current_frame = None
         self.frame_queue = queue.Queue(maxsize=2)
         self._error_count = 0
 
-        # 阈值化相关
-        self.threshold_value = 64.0   # 初始阈值（与vision_core.py保持一致）
-        self.threshold_step = 0.5     # 每次调整的步长
+        # 图像处理相关 - 使用新的图像处理器
+        self.image_processor = ImageProcessor(DEFAULT_THRESHOLD)
         self.show_binary = True       # 是否显示二进制画面
+
+        # 测量接口
+        self.measurement_interface = get_measurement_interface()
 
         # 测量状态
         self.measuring = False
@@ -413,7 +420,7 @@ class MeasurementGUI:
 
         # 阈值显示标签
         self.threshold_label = tk.Label(
-            threshold_frame, text=f"阈值: {self.threshold_value:.1f}",
+            threshold_frame, text=f"阈值: {self.image_processor.get_threshold():.1f}",
             font=('Arial', 9, 'bold'),
             bg=Config.COLORS['white'],
             fg=Config.COLORS['text']
@@ -459,34 +466,19 @@ class MeasurementGUI:
 
     def increase_threshold(self):
         """增加阈值"""
-        self.threshold_value = min(255.0, self.threshold_value + self.threshold_step)
-        self.threshold_label.config(text=f"阈值: {self.threshold_value:.1f}")
-        print(f"阈值增加到: {self.threshold_value:.1f}")
+        new_threshold = self.image_processor.increase_threshold()
+        self.threshold_label.config(text=f"阈值: {new_threshold:.1f}")
+        print(f"阈值增加到: {new_threshold:.1f}")
 
     def decrease_threshold(self):
         """减少阈值"""
-        self.threshold_value = max(0.0, self.threshold_value - self.threshold_step)
-        self.threshold_label.config(text=f"阈值: {self.threshold_value:.1f}")
-        print(f"阈值减少到: {self.threshold_value:.1f}")
+        new_threshold = self.image_processor.decrease_threshold()
+        self.threshold_label.config(text=f"阈值: {new_threshold:.1f}")
+        print(f"阈值减少到: {new_threshold:.1f}")
 
     def apply_threshold_to_frame(self, frame):
-        """对帧应用阈值化处理（与vision_core.py保持一致的逻辑）"""
-        if frame is None:
-            return None
-
-        # 转换为灰度图
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-
-        # 1. 先进行高斯模糊，减少噪声（与vision_core.py保持一致）
-        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-
-        # 2. 应用固定阈值（与vision_core.py保持一致）
-        _, binary = cv2.threshold(blurred, self.threshold_value, 255, cv2.THRESH_BINARY)
-
-        # 3. 转换回BGR格式以便显示
-        binary_bgr = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
-
-        return binary_bgr
+        """对帧应用阈值化处理（使用统一的图像处理器）"""
+        return self.image_processor.apply_threshold(frame)
 
     def _create_control_panel(self, parent):
         """创建右侧控制面板"""
@@ -781,45 +773,20 @@ class MeasurementGUI:
     def _start_camera(self):
         """启动摄像头"""
         try:
-            self._open_camera()
-            self._configure_camera()
-            self._start_camera_thread()
-            self._update_camera_status("正常运行", Config.COLORS['success'])
+            if self.camera_manager.open_camera():
+                self._start_camera_thread()
+                self._update_camera_status("正常运行", Config.COLORS['success'])
+
+                # 显示摄像头信息
+                info = self.camera_manager.get_camera_info()
+                if info:
+                    print(f"摄像头参数: {info}")
+            else:
+                raise Exception("无法打开摄像头")
         except Exception as e:
             error_msg = f"错误 - {str(e)}"
             self._update_camera_status(error_msg, Config.COLORS['error'])
             self._show_error_if_display_available("摄像头错误", f"无法启动摄像头: {str(e)}")
-            
-    def _open_camera(self):
-        """打开摄像头设备"""
-        camera_indices = [CAMERA_INDEX, 0, 1, 2]
-        
-        for idx in camera_indices:
-            print(f"尝试摄像头索引: {idx}")
-            self.cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
-            if self.cap.isOpened():
-                # USU Camera专用配置
-                self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('M','J','P','G'))
-                self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
-                self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
-                self.cap.set(cv2.CAP_PROP_FPS, 30)
-                
-                # USU摄像头预热
-                for _ in range(5):
-                    self.cap.grab()
-                    
-                ret, _ = self.cap.read()
-                if ret:
-                    print(f"成功打开摄像头索引: {idx}")
-                    return
-                self.cap.release()
-                
-        raise Exception("无法找到可用的摄像头")
-        
-    def _configure_camera(self):
-        """配置摄像头参数"""
-        # USU Camera专用配置已在_open_camera中完成
-        pass
         
     def _start_camera_thread(self):
         """启动摄像头线程"""
@@ -839,19 +806,20 @@ class MeasurementGUI:
         """摄像头循环读取"""
         while self.camera_running:
             try:
-                ret, frame = self.cap.read()
+                ret, frame = self.camera_manager.read_frame()
                 if ret:
                     self.current_frame = frame  # 总是保存原始尺寸用于测量
 
                     # 只在队列不满时处理显示帧，避免积压
                     if not self.frame_queue.full():
-                        display_frame = cv2.resize(frame, Config.CANVAS_SIZE)
+                        display_frame = self.image_processor.resize_frame(frame, Config.CANVAS_SIZE)
 
                         # 应用阈值化处理
-                        if self.show_binary:
+                        if self.show_binary and display_frame is not None:
                             display_frame = self.apply_threshold_to_frame(display_frame)
 
-                        self.frame_queue.put(display_frame)
+                        if display_frame is not None:
+                            self.frame_queue.put(display_frame)
 
                 # 适度减少延时，但保持稳定
                 time.sleep(1.0 / 60)  # 60fps上限，比较安全
@@ -913,18 +881,68 @@ class MeasurementGUI:
         self.one_click_measurement(self.current_mode)
         
     def _perform_measurement(self):
-        """执行并行测量任务（多线程优化版本）"""
+        """执行测量任务（根据模式选择单线程或多线程）"""
         try:
-            self.root.after(0, lambda: self.status_label.config(text="正在执行并行测量...", bg=Config.COLORS['measuring'], fg=Config.COLORS['text']))
-
-            # 启动并行测量
-            self._start_parallel_measurement()
+            # 基础测量使用多线程，YOLO相关测量使用单线程避免超时
+            if self.current_mode == 'basic':
+                self.root.after(0, lambda: self.status_label.config(text="正在执行多线程测量...", bg=Config.COLORS['measuring'], fg=Config.COLORS['text']))
+                self._start_parallel_measurement()
+            else:
+                # YOLO、OCR等复杂模型使用单线程
+                self.root.after(0, lambda: self.status_label.config(text=f"正在执行{self.current_mode}测量...", bg=Config.COLORS['measuring'], fg=Config.COLORS['text']))
+                self._start_single_measurement()
 
         except Exception as e:
-            self.root.after(0, self._measurement_failed, f"并行测量错误: {str(e)}")
+            self.root.after(0, self._measurement_failed, f"测量错误: {str(e)}")
         finally:
             # 确保测量状态能够正确复位
             pass
+
+    def _start_single_measurement(self):
+        """启动单线程测量（用于YOLO等复杂模型）"""
+        if self.current_frame is None:
+            self.root.after(0, self._measurement_failed, "没有可用的摄像头画面")
+            return
+
+        # 在后台线程中执行单次测量
+        def single_measurement_thread():
+            try:
+                print(f"🔧 开始单线程测量 (模式: {self.current_mode})")
+
+                # 执行测量
+                result = self._execute_measurement_task(self.current_frame.copy())
+
+                if result and 'error' not in result:
+                    # 计算距离
+                    warped, pixel_width, _ = find_and_warp_target(
+                        self.current_frame, CAMERA_MATRIX, DIST_COEFFS, gui_mode=True, enable_fallback=True
+                    )
+
+                    if pixel_width:
+                        distance_cm = self._calculate_distance(pixel_width)
+                        result['distance_cm'] = distance_cm
+
+                    print(f"✅ 单线程测量完成: 距离 {result.get('distance_cm', 'N/A'):.2f}cm, 尺寸 {result.get('size_cm', 'N/A'):.2f}cm")
+
+                    # 在主线程中更新UI - 使用现有的成功处理方法
+                    measurement_time = time.time() - self.measurement_start_time if self.measurement_start_time else 0
+                    self.root.after(0, self._measurement_success,
+                                  result.get('distance_cm', 0),
+                                  result.get('size_cm', 0),
+                                  result,
+                                  measurement_time)
+                else:
+                    error_msg = result.get('error', '未知错误') if result else '测量失败'
+                    print(f"❌ 单线程测量失败: {error_msg}")
+                    self.root.after(0, self._measurement_failed, error_msg)
+
+            except Exception as e:
+                print(f"❌ 单线程测量异常: {e}")
+                self.root.after(0, self._measurement_failed, f"测量异常: {str(e)}")
+
+        # 启动后台线程
+        thread = threading.Thread(target=single_measurement_thread, daemon=True)
+        thread.start()
 
     def _start_parallel_measurement(self):
         """启动并行测量流程"""
@@ -939,8 +957,7 @@ class MeasurementGUI:
         # 记录开始时间
         start_time = time.time()
 
-        print(f"🚀 开始并行测量，目标时间: {Config.MEASUREMENT_TIMEOUT}秒")
-        print(f"📋 只有检测到新帧时才会启动测量线程")
+        print(f"🚀 开始多线程测量 (模式: {self.current_mode})")
 
         # 启动帧捕获和结果收集循环
         self._parallel_measurement_loop(start_time)
@@ -958,9 +975,9 @@ class MeasurementGUI:
         for result in completed_results:
             if result.success:
                 self.parallel_results.append(result)
-                print(f"✅ 完成测量任务 {result.task_id}: 距离 {result.distance_cm:.2f}cm, 尺寸 {result.size_cm:.2f}cm")
-            else:
-                print(f"❌ 测量任务 {result.task_id} 失败: {result.error_message}")
+                # 简化日志输出
+                if len(self.parallel_results) <= 3:  # 只显示前3次结果
+                    print(f"✅ 测量 {len(self.parallel_results)}: {result.size_cm:.2f}cm")
 
         # 检查是否已有足够的成功测量
         valid_count = len(self.parallel_results)
@@ -981,9 +998,10 @@ class MeasurementGUI:
                 task_id = self.parallel_manager.submit_measurement(
                     self.current_frame, self.current_mode, self.target_ocr_number
                 )
-                print(f"📸 检测到新帧，提交测量任务 {task_id}")
-            else:
-                print(f"⏳ 检测到新帧，但工作线程已满 ({Config.MAX_WORKER_THREADS}个)")
+                # 简化日志输出，只显示任务数量
+                if task_id <= 3:  # 只显示前3个任务
+                    print(f"📸 提交测量任务 {task_id}")
+            # 移除工作线程已满的日志输出
         elif self.current_frame is not None:
             # 检测到重复帧，跳过
             pass  # 不输出日志避免刷屏
@@ -1002,14 +1020,15 @@ class MeasurementGUI:
         self.parallel_measurement_active = False
         total_time = time.time() - start_time
 
-        print(f"⏰ 并行测量时间到达，开始收集最终结果...")
+        # 简化日志输出
+        print(f"⏰ 收集测量结果...")
 
         # 增加等待时间，让YOLO等耗时任务有机会完成
         wait_start = time.time()
         max_wait_time = 8.0  # 增加到8秒，给OCR任务足够时间
-        
+
         while self.parallel_manager.get_active_task_count() > 0 and (time.time() - wait_start) < max_wait_time:
-            print(f"⏳ 等待 {self.parallel_manager.get_active_task_count()} 个活跃任务完成...")
+            # 移除频繁的等待日志
             completed_results = self.parallel_manager.collect_completed_results()
             for result in completed_results:
                 if result.success:
@@ -1095,33 +1114,26 @@ class MeasurementGUI:
         # 加上摄像头突出的固定偏差3cm
         return corrected_distance + 3.0
         
-    def _execute_measurement_task(self, warped):
-        """执行相应的测量任务"""
+    def _execute_measurement_task(self, frame):
+        """执行相应的测量任务（使用新的测量接口）"""
         try:
-            if self.current_mode == 'basic':
-                result, _ = task_basic_shapes(warped, gui_mode=True)
-            elif self.current_mode == 'smallest_square':
-                # 新版本的函数会在内部处理模型加载
-                result, _ = task_find_smallest_square_YOLO(warped, gui_mode=True)
-            elif self.current_mode == 'ocr':
-                if self.target_ocr_number is not None:
-                    # 使用新的高级数字识别接口
-                    recognition_result = recognize_digit_in_image(warped, self.target_ocr_number, gui_mode=True)
-                    if recognition_result['success']:
-                        result = recognition_result['result']
-                    else:
-                        return {'error': recognition_result['error_message']}
-                else:
-                    # 返回错误信息而不是直接调用UI更新
-                    return {'error': "OCR目标数字未设置"}
-            elif self.current_mode == 'rotation':
-                result, _ = task_basic_shapes(warped, gui_mode=True)
-            else:
-                result = None
+            # 使用统一的测量接口
+            measurement_result = self.measurement_interface.perform_measurement(
+                frame, self.current_mode, self.target_ocr_number, gui_mode=True
+            )
 
-            return result
+            if measurement_result.success:
+                # 转换为旧格式以兼容现有代码
+                return {
+                    'size_cm': measurement_result.size_cm,
+                    'type': measurement_result.measurement_type,
+                    'distance_cm': measurement_result.distance_cm
+                }
+            else:
+                return {'error': measurement_result.error_message}
+
         except Exception as e:
-            # 捕获模型加载或其他错误
+            # 捕获异常
             return {'error': f"测量任务执行失败: {str(e)}"}
 
     def _measurement_success_standardized(self, result):
@@ -1346,8 +1358,8 @@ class MeasurementGUI:
     def _stop_camera(self):
         """停止摄像头"""
         self.camera_running = False
-        if self.cap:
-            self.cap.release()
+        if self.camera_manager:
+            self.camera_manager.release()
             
     def _stop_power_monitoring(self):
         """停止功率监控"""

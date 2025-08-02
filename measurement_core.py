@@ -271,16 +271,15 @@ class StandardizedMeasurement:
         all_measurements = []
         attempt_count = 0
 
-        print(f"\n==================== 开始标准化测量序列 ====================")
-        print(f"目标: {self.config.min_valid_measurements}-{self.config.max_valid_measurements}次有效测量")
-        print(f"超时: {self.config.timeout_seconds}秒")
-        print(f"模式: {mode}" + (f", 目标数字: {target_number}" if target_number else ""))
+        print(f"🚀 开始标准化测量 (模式: {mode})")
 
         while (len(valid_measurements) < self.config.max_valid_measurements and
                (time.time() - start_time) < self.config.timeout_seconds):
 
             attempt_count += 1
-            print(f"\n--- 第 {attempt_count} 次测量尝试 ---")
+            # 简化日志输出，只显示前3次尝试
+            if attempt_count <= 3:
+                print(f"📸 测量尝试 {attempt_count}")
 
             # 获取当前帧
             try:
@@ -311,8 +310,9 @@ class StandardizedMeasurement:
                 # 检查测量是否有效
                 if self._is_measurement_valid(measurement, valid_measurements):
                     valid_measurements.append(measurement)
-                    print(f"  ✓ 有效测量 {len(valid_measurements)}/{self.config.max_valid_measurements}")
-                    print(f"    距离: {measurement.distance_cm:.2f}cm, 尺寸: {measurement.size_cm:.2f}cm")
+                    # 简化日志输出
+                    if len(valid_measurements) <= 3:  # 只显示前3次结果
+                        print(f"✅ 测量 {len(valid_measurements)}: {measurement.size_cm:.2f}cm")
 
                     # 调用进度回调
                     if progress_callback:
@@ -321,19 +321,14 @@ class StandardizedMeasurement:
                     # 检查是否达到最少有效测量次数
                     if len(valid_measurements) >= self.config.min_valid_measurements:
                         elapsed_time = time.time() - start_time
-                        print(f"  ★ 已达到最少有效测量次数，耗时: {elapsed_time:.2f}秒")
+                        print(f"🎯 已达到最少有效测量次数")
 
                         # 如果还有时间，继续尝试获得更多测量
                         if elapsed_time < self.config.timeout_seconds * 0.8:  # 80%时间内完成
-                            print(f"  → 继续尝试获得更多测量数据...")
+                            pass  # 继续测量，不输出日志
                         else:
-                            print(f"  → 时间充裕度不足，结束测量")
                             break
-                else:
-                    print(f"  ✗ 测量误差过大，无效测量")
-                    print(f"    距离: {measurement.distance_cm:.2f}cm, 尺寸: {measurement.size_cm:.2f}cm")
-            else:
-                print(f"  ✗ 测量失败: {measurement.error_message}")
+                # 移除无效测量和失败测量的日志输出
 
             # 测量间隔
             time.sleep(self.config.measurement_interval)
@@ -350,11 +345,7 @@ class StandardizedMeasurement:
             is_ideal_count = len(valid_measurements) >= self.config.min_valid_measurements
 
             if is_ideal_count:
-                print(f"\n==================== 测量序列完成 ====================")
-                print(f"有效测量: {len(valid_measurements)}/{attempt_count}")
-                print(f"总耗时: {total_time:.2f}秒")
-                print(f"平均距离: {avg_distance:.2f} ± {distance_std:.2f} cm")
-                print(f"平均尺寸: {avg_size:.2f} ± {size_std:.2f} cm")
+                print(f"📊 测量完成: {len(valid_measurements)}次有效测量, 距离 {avg_distance:.2f}±{distance_std:.2f}cm, 尺寸 {avg_size:.2f}±{size_std:.2f}cm, 耗时 {total_time:.2f}s")
 
                 return AggregatedResult(
                     success=True,
@@ -370,12 +361,8 @@ class StandardizedMeasurement:
                 )
             else:
                 # 超时但有部分有效测量 - 仍然返回结果但标记为部分成功
-                print(f"\n==================== 测量序列部分完成（超时） ====================")
-                print(f"有效测量: {len(valid_measurements)}/{attempt_count} (目标: {self.config.min_valid_measurements})")
-                print(f"总耗时: {total_time:.2f}秒")
-                print(f"平均距离: {avg_distance:.2f} ± {distance_std:.2f} cm")
-                print(f"平均尺寸: {avg_size:.2f} ± {size_std:.2f} cm")
-                print(f"⚠ 注意: 测量次数不足，结果可能不够稳定")
+                print(f"⚠ 测量部分成功：仅获得 {len(valid_measurements)} 次有效测量（目标: {self.config.min_valid_measurements}次）")
+                print(f"   结果可能不够稳定，当前结果：距离 {avg_distance:.2f}cm，尺寸 {avg_size:.2f}cm")
 
                 return AggregatedResult(
                     success=True,  # 改为True，因为有有效测量结果

@@ -41,6 +41,10 @@ SIZE_CORRECTION_FACTOR = 1.0
 MODEL_PATH = "best.pt"
 NUM_MODEL_PATH = "num.pt"
 
+# 阈值化参数
+DEFAULT_THRESHOLD = 64.0  # 默认阈值
+GAUSSIAN_KERNEL_SIZE = (5, 5)  # 高斯模糊核大小
+
 # ==============================================================================
 # --- 辅助几何计算函数 ---
 # ==============================================================================
@@ -326,3 +330,68 @@ def _create_safe_region_fallback(undistorted_frame, safe_region, gui_mode=False)
     print(f"估算的pixel_width: {estimated_pixel_width:.1f}")
     
     return warped_image, estimated_pixel_width, src_pts
+
+
+# ==============================================================================
+# --- 阈值化处理接口函数 ---
+# ==============================================================================
+
+def apply_threshold_processing(frame, threshold=None):
+    """
+    统一的阈值化处理接口函数
+
+    Args:
+        frame: 输入图像
+        threshold: 阈值，如果为None则使用默认值
+
+    Returns:
+        处理后的二进制图像（BGR格式）
+    """
+    if frame is None:
+        return None
+
+    # 使用指定阈值或默认阈值
+    thresh_val = threshold if threshold is not None else DEFAULT_THRESHOLD
+
+    # 转换为灰度图
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+    # 1. 先进行高斯模糊，减少噪声
+    blurred = cv2.GaussianBlur(gray, GAUSSIAN_KERNEL_SIZE, 0)
+
+    # 2. 应用固定阈值
+    _, binary = cv2.threshold(blurred, thresh_val, 255, cv2.THRESH_BINARY)
+
+    # 3. 转换回BGR格式以便显示
+    binary_bgr = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
+
+    return binary_bgr
+
+
+def apply_threshold_processing_gray(frame, threshold=None):
+    """
+    统一的阈值化处理接口函数（返回灰度图）
+
+    Args:
+        frame: 输入图像
+        threshold: 阈值，如果为None则使用默认值
+
+    Returns:
+        处理后的二进制图像（灰度格式）
+    """
+    if frame is None:
+        return None
+
+    # 使用指定阈值或默认阈值
+    thresh_val = threshold if threshold is not None else DEFAULT_THRESHOLD
+
+    # 转换为灰度图
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+    # 1. 先进行高斯模糊，减少噪声
+    blurred = cv2.GaussianBlur(gray, GAUSSIAN_KERNEL_SIZE, 0)
+
+    # 2. 应用固定阈值
+    _, binary = cv2.threshold(blurred, thresh_val, 255, cv2.THRESH_BINARY)
+
+    return binary
