@@ -8,7 +8,7 @@ Type=simple
 User=radxa
 Group=radxa
 WorkingDirectory=/home/radxa/Desktop/NewC
-ExecStart=/home/radxa/Desktop/NewC/start_measurement.sh
+ExecStart=/home/radxa/Desktop/NewC/service/start_measurement.sh
 Restart=always
 RestartSec=10
 Environment=DISPLAY=:0

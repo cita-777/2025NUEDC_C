@@ -24,14 +24,14 @@ class HighPrecisionINA219:
 
     # 硬件参数
     SHUNT_OHMS = 0.044  # 44mΩ分流电阻
-    MAX_EXPECTED_AMPS = 2.5  # 最大预期电流，留有余量
+    MAX_EXPECTED_AMPS = 3.0  # 最大预期电流，留有余量
     SUPPLY_VOLTAGE = 5.0  # 恒定供电电压5V
     SAMPLING_INTERVAL = 0.5  # 采样间隔0.5秒
 
     # 电流阈值定义
     IDLE_CURRENT_THRESHOLD = 0.7  # 待机电流阈值
     NORMAL_CURRENT_THRESHOLD = 1.8  # 正常运行电流阈值
-    PEAK_CURRENT_THRESHOLD = 2.2  # 峰值电流阈值
+    PEAK_CURRENT_THRESHOLD = 3.0  # 峰值电流阈值
 
     def __init__(self,
                  address: int = 0x40,

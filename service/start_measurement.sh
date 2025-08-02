@@ -23,7 +23,7 @@ export DISPLAY=:0
 export XAUTHORITY=/home/radxa/.Xauthority
 
 # 等待系统完全启动
-sleep 15
+sleep 10
 
 # 启动GUI应用程序
 echo "$(date): 启动GUI应用程序..." >> /var/log/measurement_device.log

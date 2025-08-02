@@ -28,7 +28,7 @@ from vision_core import (
 
 # 导入新的模块化接口
 from camera_manager import CameraManager
-from image_processing import ImageProcessor
+from image_processing import ImageProcessor, get_digit_preprocessor
 from measurement_interface import get_measurement_interface, perform_single_measurement
 
 # 导入新的标准化测量模块
@@ -45,7 +45,7 @@ from INA219.ina219_driver import HighPrecisionINA219
 class Config:
     """配置常量"""
     WINDOW_SIZE = "1024x600"
-    CANVAS_SIZE = (420, 300)
+    CANVAS_SIZE = (350, 250)
     FPS = 30
     FRAME_RATE_MS = 33  # 1000 / FPS
     POWER_UPDATE_INTERVAL = 0.5  # 电流更新间隔(秒)
@@ -53,7 +53,7 @@ class Config:
 
     # 并行测量配置
     MAX_WORKER_THREADS = 4  # 最大工作线程数
-    MEASUREMENT_TIMEOUT = 10.0  # 测量超时时间(秒) - 增加到10秒以适应OCR任务
+    MEASUREMENT_TIMEOUT = 4.0  # 测量超时时间(秒) - 设置为4秒
     FRAME_CHECK_INTERVAL = 0.05  # 帧检查间隔(秒) - 更频繁地检查新帧
     
     # 颜色配置
@@ -190,7 +190,7 @@ class ParallelMeasurementManager:
             config = MeasurementConfig(
                 min_valid_measurements=1,  # 单次测量
                 max_valid_measurements=1,
-                timeout_seconds=8.0,  # 单次测量超时 - 增加到8秒以适应OCR
+                timeout_seconds=4.0,  # 单次测量超时 - 设置为4秒
                 measurement_interval=0.1
             )
             measurement_engine = StandardizedMeasurement(config)
@@ -356,6 +356,11 @@ class MeasurementGUI:
         self.max_power = 0.0
         self.power_monitoring = False
         self.ina219_monitor = None
+        
+        # INA219溢出处理相关
+        self.ina219_overflow_count = 0
+        self.ina219_max_overflow_before_fallback = 5
+        self._last_exception_logged = None
 
         # 并行测量相关
         self.parallel_manager = ParallelMeasurementManager(Config.MAX_WORKER_THREADS)
@@ -363,6 +368,10 @@ class MeasurementGUI:
         self.parallel_results = []
         self.last_processed_frame = None  # 记录上次处理的帧
         self.frame_hash_history = set()  # 记录已处理帧的哈希值
+
+        # 数字识别预处理相关
+        self.digit_preprocessor = get_digit_preprocessor()
+        self.preprocessing_enabled = True  # 默认启用预处理
         
     def _setup_components(self):
         """初始化所有组件"""
@@ -476,6 +485,18 @@ class MeasurementGUI:
         self.threshold_label.config(text=f"阈值: {new_threshold:.1f}")
         print(f"阈值减少到: {new_threshold:.1f}")
 
+    def toggle_preprocessing(self):
+        """切换预处理开关"""
+        self.preprocessing_enabled = self.preprocessing_var.get()
+        if self.preprocessing_enabled:
+            status_text = "预处理: 已启用 - 自动优化不同距离的图像质量"
+            print("✅ 数字识别预处理已启用")
+        else:
+            status_text = "预处理: 已禁用 - 使用原始图像进行识别"
+            print("❌ 数字识别预处理已禁用")
+
+        self.preprocessing_status_label.config(text=status_text)
+
     def apply_threshold_to_frame(self, frame):
         """对帧应用阈值化处理（使用统一的图像处理器）"""
         return self.image_processor.apply_threshold(frame)
@@ -486,14 +507,14 @@ class MeasurementGUI:
         right_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=(2, 0))
         right_frame.pack_propagate(False)
 
+        # 状态栏（移到顶部）
+        self._create_status_bar(right_frame)
+        
         # 上半部分：控制按钮
         top_section = self._create_control_section(right_frame)
         
         # 下半部分：显示区域
         bottom_section = self._create_display_section(right_frame)
-        
-        # 状态栏
-        self._create_status_bar(right_frame)
         
         return right_frame
     def _create_control_section(self, parent):
@@ -552,14 +573,40 @@ class MeasurementGUI:
 
         for i in range(10):
             btn = tk.Button(
-                ocr_buttons_frame, text=str(i), 
+                ocr_buttons_frame, text=str(i),
                 font=('Arial', 8, 'bold'),
-                bg=Config.COLORS['accent'], fg='white', 
+                bg=Config.COLORS['accent'], fg='white',
                 width=3, height=1,
                 command=lambda num=i: self.ocr_number_measurement(num),
                 relief=tk.RAISED, bd=1
             )
             btn.grid(row=i//5, column=i%5, padx=1, pady=1, sticky='ew')
+
+        # 预处理控制
+        preprocessing_frame = tk.Frame(ocr_frame, bg=Config.COLORS['bg'])
+        preprocessing_frame.pack(pady=(2, 0))
+
+        self.preprocessing_var = tk.BooleanVar(value=True)
+        preprocessing_check = tk.Checkbutton(
+            preprocessing_frame,
+            text="启用距离自适应预处理 (提高远距离识别率)",
+            variable=self.preprocessing_var,
+            font=('Arial', 7),
+            bg=Config.COLORS['bg'],
+            fg=Config.COLORS['text'],
+            command=self.toggle_preprocessing
+        )
+        preprocessing_check.pack()
+
+        # 预处理状态显示
+        self.preprocessing_status_label = tk.Label(
+            preprocessing_frame,
+            text="预处理: 已启用 - 自动优化不同距离的图像质量",
+            font=('Arial', 6),
+            bg=Config.COLORS['bg'],
+            fg='#666666'
+        )
+        self.preprocessing_status_label.pack()
 
         # 配置网格权重
         for col in range(5):
@@ -608,18 +655,18 @@ class MeasurementGUI:
         return bottom_section
         
     def _create_status_bar(self, parent):
-        """创建状态栏"""
-        status_frame = tk.Frame(parent, bg=Config.COLORS['bg'], height=20)
-        status_frame.pack(fill=tk.X, padx=2, pady=(0, 1))
+        """创建状态栏（位于右上角）"""
+        status_frame = tk.Frame(parent, bg=Config.COLORS['bg'], height=25)
+        status_frame.pack(fill=tk.X, padx=2, pady=(1, 5))  # 顶部间距调整
         status_frame.pack_propagate(False)
 
         self.status_label = tk.Label(
             status_frame, text="就绪 - 选择测量模式并一键启动", 
-            font=('Arial', 8),
+            font=('Arial', 9, 'bold'),  # 稍大字体并加粗
             bg=Config.COLORS['bg'], 
-            fg='#666666'
+            fg='#333333'  # 更深的颜色
         )
-        self.status_label.pack(pady=1)
+        self.status_label.pack(pady=2)
         
     def one_click_measurement(self, mode):
         """一键测量：选择模式并立即开始测量"""
@@ -749,12 +796,18 @@ class MeasurementGUI:
     def _initialize_current_sensor(self):
         """初始化INA219电流传感器"""
         try:
+            # 尝试使用高精度配置
             self.ina219_monitor = HighPrecisionINA219(
                 address=0x40,              # I2C地址
                 busnum=6,                  # I2C总线号
-                log_level=logging.WARNING  # 减少日志输出
+                log_level=logging.ERROR    # 减少日志输出，只显示错误
             )
             print("INA219电流传感器初始化成功（高精度模式）")
+            
+            # 添加溢出检测标记
+            self.ina219_overflow_count = 0
+            self.ina219_max_overflow_before_fallback = 5  # 连续5次溢出后回退到模拟模式
+            
         except Exception as e:
             print(f"INA219传感器初始化错误: {e}")
             print("尝试使用基本配置...")
@@ -762,13 +815,17 @@ class MeasurementGUI:
                 # 尝试基本配置，不指定busnum
                 self.ina219_monitor = HighPrecisionINA219(
                     address=0x40,
-                    log_level=logging.WARNING
+                    log_level=logging.ERROR
                 )
                 print("INA219传感器基本配置初始化成功")
+                self.ina219_overflow_count = 0
+                self.ina219_max_overflow_before_fallback = 5
+                
             except Exception as e2:
                 print(f"INA219传感器基本配置也失败: {e2}")
                 print("将使用内置模拟数据")
                 self.ina219_monitor = None
+                self.ina219_overflow_count = 0
         
     def _start_camera(self):
         """启动摄像头"""
@@ -1119,7 +1176,8 @@ class MeasurementGUI:
         try:
             # 使用统一的测量接口
             measurement_result = self.measurement_interface.perform_measurement(
-                frame, self.current_mode, self.target_ocr_number, gui_mode=True
+                frame, self.current_mode, self.target_ocr_number,
+                gui_mode=True, enable_preprocessing=self.preprocessing_enabled
             )
 
             if measurement_result.success:
@@ -1260,7 +1318,10 @@ class MeasurementGUI:
         power_thread.start()
         
     def _power_monitoring_loop(self):
-        """INA219电流功率监测循环"""
+        """INA219电流功率监测循环（优化错误处理）"""
+        error_count = 0
+        last_error_time = 0
+        
         while self.power_monitoring:
             try:
                 current_si = self._get_current_measurement()
@@ -1275,27 +1336,83 @@ class MeasurementGUI:
 
                 # 更新UI显示
                 self.root.after(0, self._update_power_display)
+                
+                # 成功读取，重置错误计数
+                error_count = 0
                 time.sleep(Config.POWER_UPDATE_INTERVAL)
 
             except Exception as e:
-                print(f"INA219功率监测错误: {e}")
-                time.sleep(1)
+                error_count += 1
+                current_time = time.time()
+                
+                # 减少错误日志频率：每10秒最多输出一次错误
+                if current_time - last_error_time > 10.0:
+                    print(f"INA219功率监测错误 (第{error_count}次): {e}")
+                    last_error_time = current_time
+                
+                # 错误时使用更长的等待时间
+                time.sleep(2.0 if error_count < 5 else 5.0)
                 
     def _get_current_measurement(self):
-        """获取电流测量值"""
+        """获取电流测量值（增强溢出处理）"""
         try:
             if self.ina219_monitor:
                 measurements = self.ina219_monitor.read_measurements()
                 if 'error' not in measurements:
+                    # 重置溢出计数器
+                    self.ina219_overflow_count = 0
                     return measurements['current_a']  # 已经是A单位
                 else:
-                    print(f"INA219测量错误: {measurements.get('message', 'Unknown error')}")
-                    return self._get_simulated_current()
+                    error_msg = measurements.get('message', 'Unknown error')
+                    
+                    # 检查是否为溢出错误
+                    if 'overflow' in error_msg.lower() or 'out of range' in error_msg.lower():
+                        self.ina219_overflow_count += 1
+                        
+                        # 连续溢出警告，但不频繁输出
+                        if self.ina219_overflow_count <= 3:  # 只在前3次溢出时输出警告
+                            print(f"⚠ INA219电流量程溢出 (第{self.ina219_overflow_count}次): 电流超过传感器测量范围")
+                        
+                        # 如果连续溢出太多次，临时回退到模拟模式
+                        if self.ina219_overflow_count >= self.ina219_max_overflow_before_fallback:
+                            if self.ina219_overflow_count == self.ina219_max_overflow_before_fallback:
+                                print("❌ INA219连续溢出过多，临时使用模拟数据模式")
+                            # 返回高电流的模拟值（表示溢出状态）
+                            return self._get_overflow_simulated_current()
+                        else:
+                            # 返回最大测量值的估计
+                            return self._get_overflow_estimated_current()
+                    else:
+                        # 其他类型的错误，减少日志频率
+                        if self.ina219_overflow_count == 0:  # 只在第一次错误时输出
+                            print(f"INA219测量错误: {error_msg}")
+                        return self._get_simulated_current()
             else:
                 return self._get_simulated_current()
         except Exception as e:
-            print(f"INA219电流读取错误: {e}")
+            # 减少异常日志频率
+            if not hasattr(self, '_last_exception_logged') or self._last_exception_logged != str(e):
+                print(f"INA219电流读取错误: {e}")
+                self._last_exception_logged = str(e)
             return self._get_simulated_current()
+
+    def _get_overflow_estimated_current(self):
+        """获取溢出时的估计电流值（基于已知的最大测量范围）"""
+        import random
+        # 对于0.16V增益和44mΩ分流电阻，最大测量电流约为 0.16V / 0.044Ω ≈ 3.6A
+        # 溢出表示电流超过这个值，我们估计为3.8-4.5A范围
+        base_overflow_current = 3.8  # 基础溢出电流
+        additional_current = random.uniform(0.0, 0.7)  # 0.0-0.7A的额外电流
+        return base_overflow_current + additional_current
+
+    def _get_overflow_simulated_current(self):
+        """获取长期溢出时的模拟电流值"""
+        import random
+        # 表示系统在高负载状态运行
+        base_current = 4.2  # 高负载基础电流
+        measurement_additional = 0.8 if self.measuring else 0.0
+        noise = random.uniform(-0.1, 0.1)
+        return base_current + measurement_additional + noise
 
     def _calculate_power(self, current_si):
         """计算功率"""

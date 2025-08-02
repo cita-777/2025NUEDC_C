@@ -21,6 +21,12 @@ from measurement_core import (
     StandardizedMeasurement, MeasurementConfig,
     perform_standardized_measurement, get_measurement_summary
 )
+
+# 导入数字识别预处理模块
+from image_processing import (
+    preprocess_digit_roi, get_distance_category,
+    create_preprocessing_debug_display
+)
 # ==============================================================================
 # --- 0. 辅助几何计算函数 ---
 # ==============================================================================
@@ -200,7 +206,7 @@ def task_find_smallest_square_YOLO(warped_image, gui_mode=False):
     return {'size_cm': final_size_cm, 'type': 'YOLO-Detected Square'}, warped_image
 
 
-def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False, confidence_threshold=0.3):
+def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False, confidence_threshold=0.3, enable_preprocessing=True):
     """
     使用YOLO定位所有正方形，然后对每个进行数字分类识别。
 
@@ -263,8 +269,55 @@ def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False, confid
             display_roi = cv2.resize(unrotated_square_roi, (200, 200), interpolation=cv2.INTER_NEAREST)
             cv2.imshow("Square {} - Original ROI".format(i+1), display_roi)
 
-        # 用数字检测模型num_model检测数字
-        results = num_model(unrotated_square_roi, verbose=False)
+        # === 新增：应用距离自适应预处理 ===
+        if enable_preprocessing:
+            square_size_px = square['side_len_px']
+            distance_category = get_distance_category(square_size_px)
+
+            print(f"  - Square {i+1}: 尺寸{square_size_px:.1f}px, 距离分类: {distance_category}")
+
+            # 预处理ROI图像以提高识别准确率
+            preprocessing_result = preprocess_digit_roi(
+                unrotated_square_roi,
+                square_size_px,
+                target_size=(64, 64),  # 数字识别模型的标准输入尺寸
+                enable_debug=(not gui_mode)  # 非GUI模式下启用调试
+            )
+
+            processed_roi = preprocessing_result['processed_image']
+        else:
+            # 不使用预处理，直接使用原始ROI
+            processed_roi = unrotated_square_roi
+            preprocessing_result = None
+            print(f"  - Square {i+1}: 预处理已禁用，使用原始图像")
+
+        # 只在非GUI模式下显示预处理结果
+        if not gui_mode and enable_preprocessing and preprocessing_result is not None:
+            # 显示预处理前后对比
+            original_display = cv2.resize(unrotated_square_roi, (200, 200), interpolation=cv2.INTER_NEAREST)
+            processed_display = cv2.resize(processed_roi, (200, 200), interpolation=cv2.INTER_NEAREST)
+
+            # 创建对比显示
+            comparison = np.hstack([original_display, processed_display])
+            cv2.putText(comparison, "Original", (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+            cv2.putText(comparison, "Processed", (210, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+            cv2.putText(comparison, f"Distance: {preprocessing_result['distance_category']}", (10, comparison.shape[0]-10),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1)
+
+            cv2.imshow("Square {} - Preprocessing Comparison".format(i+1), comparison)
+
+            # 如果有详细的预处理步骤，也显示
+            if 'intermediate_images' in preprocessing_result:
+                debug_display = create_preprocessing_debug_display(preprocessing_result)
+                if debug_display is not None:
+                    cv2.imshow("Square {} - Preprocessing Steps".format(i+1), debug_display)
+        elif not gui_mode and not enable_preprocessing:
+            # 显示原始ROI
+            display_roi = cv2.resize(unrotated_square_roi, (200, 200), interpolation=cv2.INTER_NEAREST)
+            cv2.imshow("Square {} - Original ROI (No Preprocessing)".format(i+1), display_roi)
+
+        # 用数字检测模型num_model检测数字（使用预处理后的图像）
+        results = num_model(processed_roi, verbose=False)
         recognized_text = None
         confidence = 0.0
         if results and len(results) > 0:
@@ -273,7 +326,7 @@ def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False, confid
                 top1_idx = result.probs.top1
                 confidence = result.probs.top1conf.item()
                 recognized_text = str(top1_idx)
-                print("  - Square {} Classification Result: '{}' (confidence: {:.3f})".format(i+1, recognized_text, confidence))
+                print("  - Square {} Classification Result: '{}' (confidence: {:.3f}) [预处理后]".format(i+1, recognized_text, confidence))
                 if confidence <= confidence_threshold:
                     print("    ⚠ Low confidence ({:.3f} <= {:.3f}), marking as '?'".format(confidence, confidence_threshold))
                     recognized_text = "?"
@@ -335,7 +388,13 @@ def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False, confid
         if not gui_mode:
             print("  - Press any key to continue to next square...")
             cv2.waitKey(0)
-            cv2.destroyWindow("Square {} - Original ROI".format(i+1))
+            if enable_preprocessing and preprocessing_result is not None:
+                cv2.destroyWindow("Square {} - Preprocessing Comparison".format(i+1))
+                # 如果有预处理步骤窗口，也关闭
+                if 'intermediate_images' in preprocessing_result:
+                    cv2.destroyWindow("Square {} - Preprocessing Steps".format(i+1))
+            else:
+                cv2.destroyWindow("Square {} - Original ROI (No Preprocessing)".format(i+1))
 
         # 检查是否找到目标数字
         if recognized_text == target_number_str and recognized_text != "?":
@@ -357,7 +416,7 @@ def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False, confid
 # --- 5. 高级数字识别接口 ---
 # ==============================================================================
 
-def recognize_digit_in_image(warped_image, target_digit, gui_mode=False, confidence_threshold=0.3):
+def recognize_digit_in_image(warped_image, target_digit, gui_mode=False, confidence_threshold=0.3, enable_preprocessing=True):
     """
     高级数字识别接口 - 在图像中识别指定数字的正方形
 
@@ -399,7 +458,7 @@ def recognize_digit_in_image(warped_image, target_digit, gui_mode=False, confide
             }
 
         # 调用底层识别函数
-        result, annotated_image = task_ocr_square_YOLO(warped_image, target_number_str, gui_mode, confidence_threshold)
+        result, annotated_image = task_ocr_square_YOLO(warped_image, target_number_str, gui_mode, confidence_threshold, enable_preprocessing)
 
         # 统计检测到的正方形数量（通过重新检测获得）
         try:
@@ -506,11 +565,25 @@ def create_ocr_results_display(warped_image, target_digit, confidence_threshold=
             roi_size = 150
             display_roi = cv2.resize(unrotated_square_roi, (roi_size, roi_size))
             
-            # 数字识别
-            recognition_res = num_model(unrotated_square_roi, verbose=False)
+            # === 应用距离自适应预处理 ===
+            square_size_px = square['side_len_px']
+
+            # 预处理ROI图像
+            preprocessing_result = preprocess_digit_roi(
+                unrotated_square_roi,
+                square_size_px,
+                target_size=(64, 64),
+                enable_debug=False  # 批量处理时不启用调试
+            )
+
+            processed_roi = preprocessing_result['processed_image']
+            distance_category = preprocessing_result['distance_category']
+
+            # 数字识别（使用预处理后的图像）
+            recognition_res = num_model(processed_roi, verbose=False)
             recognized_digit = "?"
             confidence = 0.0
-            
+
             if recognition_res and len(recognition_res) > 0:
                 result = recognition_res[0]
                 if hasattr(result, 'probs') and result.probs is not None:

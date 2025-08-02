@@ -42,9 +42,10 @@ class MeasurementInterface:
             'rotation': self._execute_rotation_measurement
         }
     
-    def perform_measurement(self, frame: np.ndarray, mode: str, 
+    def perform_measurement(self, frame: np.ndarray, mode: str,
                           target_number: Optional[str] = None,
-                          gui_mode: bool = True) -> MeasurementResult:
+                          gui_mode: bool = True,
+                          enable_preprocessing: bool = True) -> MeasurementResult:
         """
         执行测量
         
@@ -80,7 +81,7 @@ class MeasurementInterface:
             
             # 执行具体的测量任务
             measurement_func = self.supported_modes[mode]
-            result = measurement_func(warped, target_number, gui_mode)
+            result = measurement_func(warped, target_number, gui_mode, enable_preprocessing)
             
             if result.success:
                 result.distance_cm = distance_cm
@@ -108,9 +109,10 @@ class MeasurementInterface:
         # 加上摄像头突出的固定偏差3cm
         return corrected_distance + 3.0
     
-    def _execute_basic_measurement(self, warped: np.ndarray, 
-                                 target_number: Optional[str], 
-                                 gui_mode: bool) -> MeasurementResult:
+    def _execute_basic_measurement(self, warped: np.ndarray,
+                                 target_number: Optional[str],
+                                 gui_mode: bool,
+                                 enable_preprocessing: bool = True) -> MeasurementResult:
         """执行基本测量"""
         try:
             result, _ = task_basic_shapes(warped, gui_mode=gui_mode)
@@ -134,9 +136,10 @@ class MeasurementInterface:
                 error_message=f"基本测量执行失败: {str(e)}"
             )
     
-    def _execute_smallest_square_measurement(self, warped: np.ndarray, 
-                                           target_number: Optional[str], 
-                                           gui_mode: bool) -> MeasurementResult:
+    def _execute_smallest_square_measurement(self, warped: np.ndarray,
+                                           target_number: Optional[str],
+                                           gui_mode: bool,
+                                           enable_preprocessing: bool = True) -> MeasurementResult:
         """执行最小正方形测量"""
         try:
             result, _ = task_find_smallest_square_YOLO(warped, gui_mode=gui_mode)
@@ -160,9 +163,10 @@ class MeasurementInterface:
                 error_message=f"最小正方形测量执行失败: {str(e)}"
             )
     
-    def _execute_ocr_measurement(self, warped: np.ndarray, 
-                               target_number: Optional[str], 
-                               gui_mode: bool) -> MeasurementResult:
+    def _execute_ocr_measurement(self, warped: np.ndarray,
+                               target_number: Optional[str],
+                               gui_mode: bool,
+                               enable_preprocessing: bool = True) -> MeasurementResult:
         """执行OCR测量"""
         if target_number is None:
             return MeasurementResult(
@@ -171,7 +175,7 @@ class MeasurementInterface:
             )
         
         try:
-            recognition_result = recognize_digit_in_image(warped, target_number, gui_mode=gui_mode)
+            recognition_result = recognize_digit_in_image(warped, target_number, gui_mode=gui_mode, enable_preprocessing=enable_preprocessing)
             
             if recognition_result['success']:
                 result = recognition_result['result']
@@ -193,12 +197,13 @@ class MeasurementInterface:
                 error_message=f"OCR测量执行失败: {str(e)}"
             )
     
-    def _execute_rotation_measurement(self, warped: np.ndarray, 
-                                    target_number: Optional[str], 
-                                    gui_mode: bool) -> MeasurementResult:
+    def _execute_rotation_measurement(self, warped: np.ndarray,
+                                    target_number: Optional[str],
+                                    gui_mode: bool,
+                                    enable_preprocessing: bool = True) -> MeasurementResult:
         """执行旋转测量（使用基本测量逻辑）"""
         # 旋转测量实际上使用基本测量逻辑，因为透视校正已经处理了旋转
-        return self._execute_basic_measurement(warped, target_number, gui_mode)
+        return self._execute_basic_measurement(warped, target_number, gui_mode, enable_preprocessing)
     
     def get_supported_modes(self) -> list:
         """
