@@ -331,13 +331,18 @@ class MeasurementGUI:
         self.current_frame = None
         self.frame_queue = queue.Queue(maxsize=2)
         self._error_count = 0
-        
+
+        # 阈值化相关
+        self.threshold_value = 64.0   # 初始阈值（与vision_core.py保持一致）
+        self.threshold_step = 0.5     # 每次调整的步长
+        self.show_binary = True       # 是否显示二进制画面
+
         # 测量状态
         self.measuring = False
         self.measurement_start_time = None
         self.current_mode = None
         self.target_ocr_number = None
-        
+
         # 电流功率相关
         self.current_si = 0.0
         self.current_power = 0.0
@@ -386,33 +391,103 @@ class MeasurementGUI:
 
         # 摄像头标题
         camera_title = tk.Label(
-            left_frame, text="摄像头实时显示", 
+            left_frame, text="二进制阈值化实时显示",
             font=('Arial', 10, 'bold'),
-            bg=Config.COLORS['white'], 
+            bg=Config.COLORS['white'],
             fg=Config.COLORS['text']
         )
         camera_title.pack(pady=(2, 0))
 
         # 摄像头画布
         self.camera_canvas = tk.Canvas(
-            left_frame, 
-            width=Config.CANVAS_SIZE[0], 
-            height=Config.CANVAS_SIZE[1], 
+            left_frame,
+            width=Config.CANVAS_SIZE[0],
+            height=Config.CANVAS_SIZE[1],
             bg='#000000'
         )
         self.camera_canvas.pack(pady=(0, 1))
 
+        # 阈值控制区域
+        threshold_frame = tk.Frame(left_frame, bg=Config.COLORS['white'])
+        threshold_frame.pack(pady=(2, 0))
+
+        # 阈值显示标签
+        self.threshold_label = tk.Label(
+            threshold_frame, text=f"阈值: {self.threshold_value:.1f}",
+            font=('Arial', 9, 'bold'),
+            bg=Config.COLORS['white'],
+            fg=Config.COLORS['text']
+        )
+        self.threshold_label.pack(pady=(0, 2))
+
+        # 阈值控制按钮
+        button_frame = tk.Frame(threshold_frame, bg=Config.COLORS['white'])
+        button_frame.pack()
+
+        # 减少阈值按钮
+        self.threshold_minus_btn = tk.Button(
+            button_frame, text="-",
+            font=('Arial', 12, 'bold'),
+            bg=Config.COLORS['error'], fg='white',
+            width=3, height=1,
+            command=self.decrease_threshold,
+            relief=tk.RAISED, bd=2
+        )
+        self.threshold_minus_btn.pack(side=tk.LEFT, padx=(0, 5))
+
+        # 增加阈值按钮
+        self.threshold_plus_btn = tk.Button(
+            button_frame, text="+",
+            font=('Arial', 12, 'bold'),
+            bg=Config.COLORS['success'], fg='white',
+            width=3, height=1,
+            command=self.increase_threshold,
+            relief=tk.RAISED, bd=2
+        )
+        self.threshold_plus_btn.pack(side=tk.LEFT, padx=(5, 0))
+
         # 摄像头状态
         self.camera_status_label = tk.Label(
             left_frame, text="摄像头状态: 正在启动...",
-            font=('Arial', 8), 
-            bg=Config.COLORS['white'], 
+            font=('Arial', 8),
+            bg=Config.COLORS['white'],
             fg='#666666'
         )
-        self.camera_status_label.pack(pady=(0, 2))
-        
+        self.camera_status_label.pack(pady=(2, 2))
+
         return left_frame
-        
+
+    def increase_threshold(self):
+        """增加阈值"""
+        self.threshold_value = min(255.0, self.threshold_value + self.threshold_step)
+        self.threshold_label.config(text=f"阈值: {self.threshold_value:.1f}")
+        print(f"阈值增加到: {self.threshold_value:.1f}")
+
+    def decrease_threshold(self):
+        """减少阈值"""
+        self.threshold_value = max(0.0, self.threshold_value - self.threshold_step)
+        self.threshold_label.config(text=f"阈值: {self.threshold_value:.1f}")
+        print(f"阈值减少到: {self.threshold_value:.1f}")
+
+    def apply_threshold_to_frame(self, frame):
+        """对帧应用阈值化处理（与vision_core.py保持一致的逻辑）"""
+        if frame is None:
+            return None
+
+        # 转换为灰度图
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+        # 1. 先进行高斯模糊，减少噪声（与vision_core.py保持一致）
+        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+
+        # 2. 应用固定阈值（与vision_core.py保持一致）
+        _, binary = cv2.threshold(blurred, self.threshold_value, 255, cv2.THRESH_BINARY)
+
+        # 3. 转换回BGR格式以便显示
+        binary_bgr = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
+
+        return binary_bgr
+
     def _create_control_panel(self, parent):
         """创建右侧控制面板"""
         right_frame = tk.Frame(parent, bg=Config.COLORS['bg'], width=540)
@@ -771,6 +846,11 @@ class MeasurementGUI:
                     # 只在队列不满时处理显示帧，避免积压
                     if not self.frame_queue.full():
                         display_frame = cv2.resize(frame, Config.CANVAS_SIZE)
+
+                        # 应用阈值化处理
+                        if self.show_binary:
+                            display_frame = self.apply_threshold_to_frame(display_frame)
+
                         self.frame_queue.put(display_frame)
 
                 # 适度减少延时，但保持稳定
@@ -794,7 +874,13 @@ class MeasurementGUI:
                     break
 
             if latest_frame is not None:
-                frame_rgb = cv2.cvtColor(latest_frame, cv2.COLOR_BGR2RGB)
+                # 确保帧是BGR格式，然后转换为RGB
+                if len(latest_frame.shape) == 3:
+                    frame_rgb = cv2.cvtColor(latest_frame, cv2.COLOR_BGR2RGB)
+                else:
+                    # 如果是灰度图，转换为RGB
+                    frame_rgb = cv2.cvtColor(latest_frame, cv2.COLOR_GRAY2RGB)
+
                 image = Image.fromarray(frame_rgb)
                 photo = ImageTk.PhotoImage(image)
 
