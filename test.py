@@ -197,7 +197,7 @@ def task_find_smallest_square_YOLO(warped_image, gui_mode=False):
     return {'size_cm': final_size_cm, 'type': 'YOLO-Detected Square'}, warped_image
 
 
-def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False):
+def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False, confidence_threshold=0.3):
     """
     使用YOLO定位所有正方形，然后对每个进行数字分类识别。
 
@@ -205,6 +205,7 @@ def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False):
         warped_image (numpy.ndarray): 透视校正后的图像，应为BGR格式
         target_number_str (str): 目标数字字符串 (0-9)
         gui_mode (bool, optional): 是否为GUI模式，GUI模式下不显示调试窗口. Defaults to False.
+        confidence_threshold (float, optional): 数字识别的置信度阈值. Defaults to 0.3.
 
     Returns:
         tuple: (result_dict, annotated_image)
@@ -218,7 +219,7 @@ def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False):
     Note:
         - 函数内部会自动加载 best.pt 和 num.pt 模型
         - 在非GUI模式下会显示调试信息和窗口
-        - 置信度阈值设为0.5，低于此值的识别结果标记为"?"
+        - 置信度阈值降低到0.3，提高识别成功率
     """
     # 在函数内部实例化模型，避免线程安全问题
     yolo_model = YOLO(MODEL_PATH)
@@ -270,12 +271,62 @@ def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False):
                 confidence = result.probs.top1conf.item()
                 recognized_text = str(top1_idx)
                 print("  - Square {} Classification Result: '{}' (confidence: {:.3f})".format(i+1, recognized_text, confidence))
-                if confidence <= 0.5:
+                if confidence <= confidence_threshold:
+                    print("    ⚠ Low confidence ({:.3f} <= {:.3f}), marking as '?'".format(confidence, confidence_threshold))
                     recognized_text = "?"
             else:
                 print("    No classification probabilities found")
         else:
             print("    Classification model returned no results")
+
+        # 在完整图像中绘制当前正方形的识别结果
+        points = box_points.astype(np.int32)
+        
+        # 绘制正方形边框
+        if recognized_text == target_number_str and recognized_text != "?":
+            # 目标正方形用绿色粗框
+            cv2.polylines(annotated_image, [points], True, (0, 255, 0), 4)
+            border_color = (0, 255, 0)
+        else:
+            # 其他正方形用蓝色细框
+            cv2.polylines(annotated_image, [points], True, (255, 0, 0), 2)
+            border_color = (255, 0, 0)
+        
+        # 计算标注位置
+        center = np.mean(points, axis=0).astype(int)
+        size_cm = square['side_len_px'] * cm_per_pixel
+        
+        # 在正方形上方显示编号
+        cv2.putText(annotated_image, "S{}".format(i+1), 
+                   tuple(center - np.array([15, 30])),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, border_color, 2)
+        
+        # 在正方形中心显示识别的数字
+        digit_text = recognized_text if recognized_text else '?'
+        text_size = cv2.getTextSize(digit_text, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 2)[0]
+        text_pos = tuple(center - np.array([text_size[0]//2, -text_size[1]//2]))
+        
+        # 数字背景矩形
+        cv2.rectangle(annotated_image, 
+                     tuple(center - np.array([text_size[0]//2 + 5, text_size[1]//2 + 5])),
+                     tuple(center + np.array([text_size[0]//2 + 5, -text_size[1]//2 + 5])),
+                     (255, 255, 255), -1)
+        
+        # 数字文本
+        cv2.putText(annotated_image, digit_text, text_pos,
+                   cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
+        
+        # 在正方形下方显示详细信息
+        info_text = "Conf:{:.2f} Size:{:.1f}cm".format(confidence, size_cm)
+        cv2.putText(annotated_image, info_text,
+                   tuple(center + np.array([-30, 25])),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.4, border_color, 1)
+        
+        # 如果是目标正方形，添加"TARGET"标记
+        if recognized_text == target_number_str and recognized_text != "?":
+            cv2.putText(annotated_image, "TARGET", 
+                       tuple(center - np.array([35, -40])),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
 
         # 只在非GUI模式下等待用户查看当前正方形的数字识别结果
         if not gui_mode:
@@ -283,28 +334,27 @@ def task_ocr_square_YOLO(warped_image, target_number_str, gui_mode=False):
             cv2.waitKey(0)
             cv2.destroyWindow("Square {} - Original ROI".format(i+1))
 
-        # 绘制识别结果
-        points = box_points.astype(np.int32)
-        text_pos = tuple(points[0] + np.array([10, -10]))
-        cv2.putText(annotated_image, "'{}'".format(recognized_text if recognized_text else '?'), text_pos, 
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 2)
-
-        if recognized_text == target_number_str:
+        # 检查是否找到目标数字
+        if recognized_text == target_number_str and recognized_text != "?":
             print("  >>> MATCH FOUND! Square {} is the target square.".format(i+1))
             final_size_cm = square['side_len_px'] * cm_per_pixel
-            cv2.polylines(annotated_image, [points], True, (0, 255, 0), 4)
-            center = np.mean(points, axis=0).astype(int)
-            cv2.putText(annotated_image, "TARGET", tuple(center - np.array([30, 10])), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
             return {'type': 'YOLO+Classification Square', 'number': recognized_text, 'size_cm': final_size_cm}, annotated_image
 
     print("  - No square with number '{}' was found.".format(target_number_str))
+    
+    # 显示完整的识别结果图像
+    if not gui_mode:
+        cv2.imshow("OCR Recognition Results", annotated_image)
+        print("按任意键关闭识别结果显示...")
+        cv2.waitKey(0)
+        cv2.destroyWindow("OCR Recognition Results")
+    
     return None, annotated_image
 # ==============================================================================
 # --- 5. 高级数字识别接口 ---
 # ==============================================================================
 
-def recognize_digit_in_image(warped_image, target_digit, gui_mode=False, confidence_threshold=0.5):
+def recognize_digit_in_image(warped_image, target_digit, gui_mode=False, confidence_threshold=0.3):
     """
     高级数字识别接口 - 在图像中识别指定数字的正方形
 
@@ -314,7 +364,7 @@ def recognize_digit_in_image(warped_image, target_digit, gui_mode=False, confide
         warped_image (numpy.ndarray): 透视校正后的图像，BGR格式
         target_digit (int or str): 目标数字 (0-9)
         gui_mode (bool, optional): GUI模式，不显示调试窗口. Defaults to False.
-        confidence_threshold (float, optional): 数字识别置信度阈值. Defaults to 0.5.
+        confidence_threshold (float, optional): 数字识别置信度阈值. Defaults to 0.3.
 
     Returns:
         dict: 识别结果字典，包含以下字段:
@@ -346,7 +396,7 @@ def recognize_digit_in_image(warped_image, target_digit, gui_mode=False, confide
             }
 
         # 调用底层识别函数
-        result, annotated_image = task_ocr_square_YOLO(warped_image, target_number_str, gui_mode)
+        result, annotated_image = task_ocr_square_YOLO(warped_image, target_number_str, gui_mode, confidence_threshold)
 
         # 统计检测到的正方形数量（通过重新检测获得）
         try:
@@ -382,7 +432,7 @@ def recognize_digit_in_image(warped_image, target_digit, gui_mode=False, confide
             'detected_squares': 0
         }
 
-def simple_digit_recognition(warped_image, target_digit, gui_mode=False):
+def simple_digit_recognition(warped_image, target_digit, gui_mode=False, confidence_threshold=0.3):
     """
     简化的数字识别接口 - 只返回是否找到目标数字和尺寸
 
@@ -390,6 +440,7 @@ def simple_digit_recognition(warped_image, target_digit, gui_mode=False):
         warped_image (numpy.ndarray): 透视校正后的图像
         target_digit (int or str): 目标数字 (0-9)
         gui_mode (bool, optional): GUI模式. Defaults to False.
+        confidence_threshold (float, optional): 置信度阈值. Defaults to 0.3.
 
     Returns:
         tuple: (found, size_cm, annotated_image)
@@ -397,12 +448,164 @@ def simple_digit_recognition(warped_image, target_digit, gui_mode=False):
             - size_cm (float or None): 正方形尺寸（厘米），未找到时为None
             - annotated_image (numpy.ndarray): 标注后的图像
     """
-    result = recognize_digit_in_image(warped_image, target_digit, gui_mode)
+    result = recognize_digit_in_image(warped_image, target_digit, gui_mode, confidence_threshold)
 
     if result['success']:
         return True, result['result']['size_cm'], result['annotated_image']
     else:
         return False, None, result['annotated_image']
+
+def create_ocr_results_display(warped_image, target_digit, confidence_threshold=0.3):
+    """
+    创建OCR识别结果的综合显示窗口
+    
+    Args:
+        warped_image: 透视校正后的图像
+        target_digit: 目标数字
+        confidence_threshold: 置信度阈值
+        
+    Returns:
+        tuple: (composite_image, recognition_results)
+    """
+    try:
+        # 加载模型
+        yolo_model = YOLO(MODEL_PATH)
+        num_model = YOLO(NUM_MODEL_PATH)
+        
+        cm_per_pixel = A4_PAPER_REAL_WIDTH_CM / warped_image.shape[1]
+        
+        # 检测所有正方形
+        all_squares = task_find_squares_with_yolo(warped_image, yolo_model)
+        
+        if not all_squares:
+            # 如果没有检测到正方形，返回原图
+            text_img = warped_image.copy()
+            cv2.putText(text_img, "No squares detected", (50, 50), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+            return text_img, []
+        
+        # 创建结果列表
+        recognition_results = []
+        square_rois = []
+        
+        # 对每个正方形进行数字识别
+        for i, square in enumerate(all_squares):
+            box_points = square['box_points']
+            
+            # 图像校正
+            src_pts = order_points(box_points)
+            w_px, h_px = square['side_len_px'], square['side_len_px']
+            dst_pts = np.array([[0, 0], [w_px - 1, 0], [w_px - 1, h_px - 1], [0, h_px - 1]], dtype="float32")
+            M = cv2.getPerspectiveTransform(src_pts, dst_pts)
+            unrotated_square_roi = cv2.warpPerspective(warped_image, M, (int(w_px), int(h_px)))
+            
+            # 调整ROI到固定大小便于显示
+            roi_size = 150
+            display_roi = cv2.resize(unrotated_square_roi, (roi_size, roi_size))
+            
+            # 数字识别
+            recognition_res = num_model(unrotated_square_roi, verbose=False)
+            recognized_digit = "?"
+            confidence = 0.0
+            
+            if recognition_res and len(recognition_res) > 0:
+                result = recognition_res[0]
+                if hasattr(result, 'probs') and result.probs is not None:
+                    top1_idx = result.probs.top1
+                    confidence = result.probs.top1conf.item()
+                    recognized_digit = str(top1_idx)
+                    if confidence <= confidence_threshold:
+                        recognized_digit = "?"
+            
+            size_cm = square['side_len_px'] * cm_per_pixel
+            is_target = (recognized_digit == str(target_digit) and recognized_digit != "?")
+            
+            # 记录结果
+            result_info = {
+                'square_id': i + 1,
+                'digit': recognized_digit,
+                'confidence': confidence,
+                'size_cm': size_cm,
+                'detection_confidence': square['confidence'],
+                'is_target': is_target,
+                'roi': display_roi.copy()
+            }
+            recognition_results.append(result_info)
+            
+            # 在ROI上添加文字标注
+            roi_with_text = display_roi.copy()
+            
+            # 背景矩形
+            cv2.rectangle(roi_with_text, (0, 0), (roi_size, 40), (0, 0, 0), -1)
+            
+            # 正方形编号
+            cv2.putText(roi_with_text, f"Square {i+1}", (5, 15), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
+            
+            # 识别的数字和置信度
+            color = (0, 255, 0) if is_target else (255, 255, 255)
+            cv2.putText(roi_with_text, f"Digit: '{recognized_digit}'", (5, 30), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1)
+            
+            # 置信度信息
+            cv2.putText(roi_with_text, f"Conf: {confidence:.2f}", (5, roi_size-25), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.3, (200, 200, 200), 1)
+            
+            # 尺寸信息
+            cv2.putText(roi_with_text, f"Size: {size_cm:.1f}cm", (5, roi_size-10), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.3, (200, 200, 200), 1)
+            
+            # 如果是目标，加红框
+            if is_target:
+                cv2.rectangle(roi_with_text, (0, 0), (roi_size-1, roi_size-1), (0, 0, 255), 3)
+            
+            square_rois.append(roi_with_text)
+        
+        # 创建综合显示图像
+        # 计算布局：每行最多4个正方形
+        max_cols = 4
+        num_squares = len(square_rois)
+        num_rows = (num_squares + max_cols - 1) // max_cols
+        
+        # 计算综合图像大小
+        margin = 10
+        roi_size = 150
+        total_width = max_cols * roi_size + (max_cols + 1) * margin
+        total_height = num_rows * roi_size + (num_rows + 1) * margin + 100  # 额外100像素用于标题
+        
+        # 创建白色背景
+        composite_image = np.ones((total_height, total_width, 3), dtype=np.uint8) * 255
+        
+        # 添加标题
+        title_text = f"OCR Recognition Results - Target: '{target_digit}'"
+        cv2.putText(composite_image, title_text, (margin, 30), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2)
+        
+        # 统计信息
+        total_squares = len(recognition_results)
+        found_targets = sum(1 for r in recognition_results if r['is_target'])
+        stats_text = f"Detected: {total_squares} squares, Found targets: {found_targets}"
+        cv2.putText(composite_image, stats_text, (margin, 60), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1)
+        
+        # 放置各个正方形ROI
+        for i, roi in enumerate(square_rois):
+            row = i // max_cols
+            col = i % max_cols
+            
+            y_start = 100 + row * (roi_size + margin) + margin
+            x_start = col * (roi_size + margin) + margin
+            
+            composite_image[y_start:y_start+roi_size, x_start:x_start+roi_size] = roi
+        
+        return composite_image, recognition_results
+        
+    except Exception as e:
+        print(f"创建OCR结果显示失败: {e}")
+        error_img = np.ones((300, 500, 3), dtype=np.uint8) * 255
+        cv2.putText(error_img, f"Error: {str(e)}", (10, 150), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
+        return error_img, []
 
 # ==============================================================================
 # --- 7. 主程序入口 ---
@@ -509,6 +712,42 @@ if __name__ == "__main__":
                             cv2.imwrite("measurement_3.jpg", warped)
                             print("  ★ 已保存第3张测量图片为 measurement_3.jpg")
 
+                            # 如果是OCR模式，显示详细识别结果
+                            if current_mode == 'ocr' and target_ocr_number:
+                                print("\n🔍 显示OCR识别详细结果...")
+                                
+                                # 先显示标准的OCR识别结果（在A4纸上标注）
+                                ocr_result, ocr_annotated = task_ocr_square_YOLO(warped, target_ocr_number, gui_mode=False)
+                                print("标准OCR识别结果已显示，按任意键继续...")
+                                
+                                # 然后显示综合结果窗口
+                                composite_img, ocr_results = create_ocr_results_display(warped, target_ocr_number)
+                                
+                                # 显示综合结果窗口
+                                cv2.imshow("OCR识别结果综合显示", composite_img)
+                                
+                                # 打印详细结果到控制台
+                                print(f"\n📊 OCR识别详细报告:")
+                                print(f"   目标数字: '{target_ocr_number}'")
+                                print(f"   检测到的正方形总数: {len(ocr_results)}")
+                                
+                                found_targets = [r for r in ocr_results if r['is_target']]
+                                print(f"   找到目标数字的正方形: {len(found_targets)}个")
+                                
+                                if found_targets:
+                                    print(f"   目标正方形详情:")
+                                    for target in found_targets:
+                                        print(f"     - 正方形{target['square_id']}: 尺寸{target['size_cm']:.2f}cm, 置信度{target['confidence']:.3f}")
+                                
+                                print(f"\n   所有识别结果:")
+                                for res in ocr_results:
+                                    status = "✓ 目标" if res['is_target'] else "  "
+                                    print(f"   {status} 正方形{res['square_id']}: '{res['digit']}' (置信度:{res['confidence']:.3f}, 尺寸:{res['size_cm']:.2f}cm)")
+                                
+                                print("\n按任意键关闭OCR结果显示...")
+                                cv2.waitKey(0)
+                                cv2.destroyWindow("OCR识别结果综合显示")
+
                             # 显示第3张图片
                             cv2.imshow("第3次有效测量结果", warped)
                             print("按任意键关闭第3张图片显示...")
@@ -516,6 +755,38 @@ if __name__ == "__main__":
                             cv2.destroyWindow("第3次有效测量结果")
             else:
                 print(f"\n{get_measurement_summary(result)}")
+                
+                # 即使测量失败，如果是OCR模式也显示识别结果
+                if current_mode == 'ocr' and target_ocr_number:
+                    print("\n🔍 测量失败，但仍显示OCR识别结果...")
+                    # 重新获取一帧来显示识别结果
+                    ret, frame = cap.read()
+                    if ret:
+                        warped, _, _ = find_and_warp_target(frame, CAMERA_MATRIX, DIST_COEFFS, gui_mode=False, enable_fallback=True)
+                        if warped is not None:
+                            # 显示OCR识别结果
+                            ocr_result, ocr_annotated = task_ocr_square_YOLO(warped, target_ocr_number, gui_mode=False)
+                            
+                            # 显示综合结果窗口
+                            composite_img, ocr_results = create_ocr_results_display(warped, target_ocr_number)
+                            cv2.imshow("OCR识别结果综合显示", composite_img)
+                            
+                            # 打印识别报告
+                            print(f"\n📊 OCR识别详细报告:")
+                            print(f"   目标数字: '{target_ocr_number}'")
+                            print(f"   检测到的正方形总数: {len(ocr_results)}")
+                            
+                            found_targets = [r for r in ocr_results if r['is_target']]
+                            print(f"   找到目标数字的正方形: {len(found_targets)}个")
+                            
+                            print(f"\n   所有识别结果:")
+                            for res in ocr_results:
+                                status = "✓ 目标" if res['is_target'] else "  "
+                                print(f"   {status} 正方形{res['square_id']}: '{res['digit']}' (置信度:{res['confidence']:.3f}, 尺寸:{res['size_cm']:.2f}cm)")
+                            
+                            print("\n按任意键关闭识别结果显示...")
+                            cv2.waitKey(0)
+                            cv2.destroyAllWindows()
 
 
 
