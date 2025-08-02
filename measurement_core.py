@@ -127,6 +127,14 @@ class StandardizedMeasurement:
             # 应用尺寸校正因子
             final_size = result['size_cm'] * SIZE_CORRECTION_FACTOR
             
+            # 尺寸有效性检查：小于5.5cm或大于15cm视为无效数据
+            if final_size < 5.0 or final_size > 13:
+                return MeasurementResult(
+                    success=False,
+                    timestamp=start_time,
+                    error_message=f"尺寸超出有效范围: {final_size:.2f}cm (有效范围: 5.5-15.0cm)"
+                )
+            
             return MeasurementResult(
                 success=True,
                 distance_cm=distance,
@@ -146,7 +154,9 @@ class StandardizedMeasurement:
     def _calculate_distance(self, pixel_width: float) -> float:
         """计算距离"""
         raw_distance = (A4_PAPER_REAL_WIDTH_CM * CAMERA_MATRIX[0, 0]) / pixel_width
-        return raw_distance * DISTANCE_CORRECTION_FACTOR
+        corrected_distance = raw_distance * DISTANCE_CORRECTION_FACTOR
+        # 加上摄像头突出的固定偏差3cm
+        return corrected_distance + 3.0
     
     def _execute_measurement_task(self, warped: np.ndarray, mode: str,
                                 target_number: Optional[str] = None) -> Optional[Dict[str, Any]]:

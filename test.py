@@ -414,8 +414,18 @@ if __name__ == "__main__":
 
     for idx in camera_indices:
         print(f"尝试摄像头索引: {idx}")
-        cap = cv2.VideoCapture(idx)
+        cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
         if cap.isOpened():
+            # USU Camera专用配置
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('M','J','P','G'))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+            cap.set(cv2.CAP_PROP_FPS, 30)
+            
+            # USU摄像头预热
+            for _ in range(5):
+                cap.grab()
+                
             ret, _ = cap.read()
             if ret:
                 print(f"✓ 成功打开摄像头索引: {idx}")
@@ -425,9 +435,6 @@ if __name__ == "__main__":
     if cap is None or not cap.isOpened():
         print("❌ 无法找到可用的摄像头")
         exit()
-
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
     
     current_mode = None
     target_ocr_number = None

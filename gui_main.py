@@ -53,7 +53,7 @@ class Config:
 
     # 并行测量配置
     MAX_WORKER_THREADS = 4  # 最大工作线程数
-    MEASUREMENT_TIMEOUT = 4.0  # 测量超时时间(秒)
+    MEASUREMENT_TIMEOUT = 10.0  # 测量超时时间(秒) - 增加到10秒以适应OCR任务
     FRAME_CHECK_INTERVAL = 0.05  # 帧检查间隔(秒) - 更频繁地检查新帧
     
     # 颜色配置
@@ -115,12 +115,39 @@ class ParallelMeasurementManager:
             self.executor = ThreadPoolExecutor(max_workers=self.max_workers)
             print(f"🔧 启动并行测量管理器，最大工作线程数: {self.max_workers}")
 
-    def stop(self):
-        """停止线程池"""
+    def stop(self, wait_timeout: float = 3.0):
+        """停止线程池
+        
+        Args:
+            wait_timeout: 等待任务完成的超时时间（秒）
+        """
         if self.executor is not None:
-            self.executor.shutdown(wait=False)
+            print(f"🔧 停止并行测量管理器，等待最多{wait_timeout}秒...")
+            
+            # 先收集所有可能完成的结果
+            self._collect_all_pending_results()
+            
+            # 关闭线程池，等待指定时间
+            try:
+                # Python 3.9+ 支持timeout参数
+                self.executor.shutdown(wait=True, timeout=wait_timeout)
+            except TypeError:
+                # Python 3.8 兼容性处理
+                import threading
+                import time
+                
+                # 启动关闭过程
+                self.executor.shutdown(wait=False)
+                
+                # 手动等待
+                start_time = time.time()
+                while (time.time() - start_time) < wait_timeout:
+                    if len(self.active_tasks) == 0:
+                        break
+                    time.sleep(0.1)
+                    
             self.executor = None
-            print("🔧 停止并行测量管理器")
+            print("🔧 并行测量管理器已停止")
 
     def submit_measurement(self, frame: np.ndarray, mode: str, target_number: Optional[str] = None) -> int:
         """提交测量任务"""
@@ -149,6 +176,9 @@ class ParallelMeasurementManager:
 
     def _execute_single_measurement(self, task: ParallelMeasurementTask) -> ParallelMeasurementResult:
         """执行单次测量（在工作线程中运行）"""
+        start_time = time.time()
+        print(f"🔧 开始执行测量任务 {task.task_id} (模式: {task.mode})")
+        
         try:
             # 导入测量函数（延迟导入避免循环依赖）
             from measurement_core import StandardizedMeasurement, MeasurementConfig
@@ -157,7 +187,7 @@ class ParallelMeasurementManager:
             config = MeasurementConfig(
                 min_valid_measurements=1,  # 单次测量
                 max_valid_measurements=1,
-                timeout_seconds=1.0,  # 单次测量超时
+                timeout_seconds=8.0,  # 单次测量超时 - 增加到8秒以适应OCR
                 measurement_interval=0.1
             )
             measurement_engine = StandardizedMeasurement(config)
@@ -166,6 +196,9 @@ class ParallelMeasurementManager:
             result = measurement_engine.perform_single_measurement(
                 task.frame, task.mode, task.target_number
             )
+
+            execution_time = time.time() - start_time
+            print(f"🔧 测量任务 {task.task_id} 执行完成，耗时 {execution_time:.2f}s, 成功: {result.success}")
 
             return ParallelMeasurementResult(
                 task_id=task.task_id,
@@ -178,10 +211,14 @@ class ParallelMeasurementManager:
             )
 
         except Exception as e:
+            execution_time = time.time() - start_time
+            error_msg = f"并行测量异常: {str(e)}"
+            print(f"❌ 测量任务 {task.task_id} 执行异常，耗时 {execution_time:.2f}s: {error_msg}")
+            
             return ParallelMeasurementResult(
                 task_id=task.task_id,
                 success=False,
-                error_message=f"并行测量异常: {str(e)}",
+                error_message=error_msg,
                 timestamp=time.time()
             )
 
@@ -214,6 +251,33 @@ class ParallelMeasurementManager:
                 del self.active_tasks[task_id]
 
         return completed
+
+    def _collect_all_pending_results(self):
+        """收集所有待处理的结果（在停止前调用）"""
+        print("🔍 收集所有待处理的测量结果...")
+        
+        collected_results = []
+        
+        with self.lock:
+            # 等待所有任务完成，但有超时限制
+            import concurrent.futures
+            if self.active_tasks:
+                try:
+                    # 等待所有任务完成
+                    concurrent.futures.wait(
+                        list(self.active_tasks.values()), 
+                        timeout=5.0,  # 最多等待5秒，给OCR任务足够时间
+                        return_when=concurrent.futures.ALL_COMPLETED
+                    )
+                except Exception as e:
+                    print(f"等待任务完成时出错: {e}")
+        
+        # 最后一次收集结果
+        final_results = self.collect_completed_results()
+        collected_results.extend(final_results)
+        print(f"🔍 在停止前收集到 {len(collected_results)} 个结果")
+        
+        return collected_results
 
     def get_active_task_count(self) -> int:
         """获取活跃任务数量"""
@@ -657,8 +721,18 @@ class MeasurementGUI:
         
         for idx in camera_indices:
             print(f"尝试摄像头索引: {idx}")
-            self.cap = cv2.VideoCapture(idx)
+            self.cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
             if self.cap.isOpened():
+                # USU Camera专用配置
+                self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('M','J','P','G'))
+                self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
+                self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+                self.cap.set(cv2.CAP_PROP_FPS, 30)
+                
+                # USU摄像头预热
+                for _ in range(5):
+                    self.cap.grab()
+                    
                 ret, _ = self.cap.read()
                 if ret:
                     print(f"成功打开摄像头索引: {idx}")
@@ -669,9 +743,8 @@ class MeasurementGUI:
         
     def _configure_camera(self):
         """配置摄像头参数"""
-        # 恢复原始配置，避免摄像头黑屏
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+        # USU Camera专用配置已在_open_camera中完成
+        pass
         
     def _start_camera_thread(self):
         """启动摄像头线程"""
@@ -794,6 +867,22 @@ class MeasurementGUI:
         current_time = time.time()
         elapsed_time = current_time - start_time
 
+        # 收集已完成的结果（放在前面，确保及时收集）
+        completed_results = self.parallel_manager.collect_completed_results()
+        for result in completed_results:
+            if result.success:
+                self.parallel_results.append(result)
+                print(f"✅ 完成测量任务 {result.task_id}: 距离 {result.distance_cm:.2f}cm, 尺寸 {result.size_cm:.2f}cm")
+            else:
+                print(f"❌ 测量任务 {result.task_id} 失败: {result.error_message}")
+
+        # 检查是否已有足够的成功测量
+        valid_count = len(self.parallel_results)
+        if valid_count >= 3:  # 如果已有3次成功测量，可以提前结束
+            print(f"🎯 已获得{valid_count}次成功测量，提前结束")
+            self._finish_parallel_measurement(start_time)
+            return
+
         # 检查超时
         if elapsed_time >= Config.MEASUREMENT_TIMEOUT:
             self._finish_parallel_measurement(start_time)
@@ -813,15 +902,6 @@ class MeasurementGUI:
             # 检测到重复帧，跳过
             pass  # 不输出日志避免刷屏
 
-        # 收集已完成的结果
-        completed_results = self.parallel_manager.collect_completed_results()
-        for result in completed_results:
-            if result.success:
-                self.parallel_results.append(result)
-                print(f"✅ 完成测量任务 {result.task_id}: 距离 {result.distance_cm:.2f}cm, 尺寸 {result.size_cm:.2f}cm")
-            else:
-                print(f"❌ 测量任务 {result.task_id} 失败: {result.error_message}")
-
         # 更新进度显示
         valid_count = len(self.parallel_results)
         active_count = self.parallel_manager.get_active_task_count()
@@ -836,17 +916,34 @@ class MeasurementGUI:
         self.parallel_measurement_active = False
         total_time = time.time() - start_time
 
-        # 等待剩余任务完成（最多等待1秒）
+        print(f"⏰ 并行测量时间到达，开始收集最终结果...")
+
+        # 增加等待时间，让YOLO等耗时任务有机会完成
         wait_start = time.time()
-        while self.parallel_manager.get_active_task_count() > 0 and (time.time() - wait_start) < 1.0:
+        max_wait_time = 8.0  # 增加到8秒，给OCR任务足够时间
+        
+        while self.parallel_manager.get_active_task_count() > 0 and (time.time() - wait_start) < max_wait_time:
+            print(f"⏳ 等待 {self.parallel_manager.get_active_task_count()} 个活跃任务完成...")
             completed_results = self.parallel_manager.collect_completed_results()
             for result in completed_results:
                 if result.success:
                     self.parallel_results.append(result)
-            time.sleep(0.1)
+                    print(f"✅ 等待期间收集到结果: 距离 {result.distance_cm:.2f}cm, 尺寸 {result.size_cm:.2f}cm")
+                else:
+                    print(f"❌ 等待期间收集到失败结果: {result.error_message}")
+            time.sleep(0.2)  # 增加检查间隔
 
-        # 停止并行管理器
-        self.parallel_manager.stop()
+        # 停止并行管理器前，再次尝试收集结果
+        final_results = self.parallel_manager._collect_all_pending_results()
+        for result in final_results:
+            if result.success:
+                self.parallel_results.append(result)
+                print(f"✅ 停止前收集到结果: 距离 {result.distance_cm:.2f}cm, 尺寸 {result.size_cm:.2f}cm")
+            else:
+                print(f"❌ 停止前收集到失败结果: {result.error_message}")
+
+        # 停止并行管理器，增加等待时间
+        self.parallel_manager.stop(wait_timeout=5.0)  # 增加到5秒
 
         # 处理最终结果
         self._process_parallel_results(total_time)
@@ -908,7 +1005,9 @@ class MeasurementGUI:
     def _calculate_distance(self, pixel_width):
         """计算距离"""
         raw_distance = (A4_PAPER_REAL_WIDTH_CM * CAMERA_MATRIX[0, 0]) / pixel_width
-        return raw_distance * DISTANCE_CORRECTION_FACTOR
+        corrected_distance = raw_distance * DISTANCE_CORRECTION_FACTOR
+        # 加上摄像头突出的固定偏差3cm
+        return corrected_distance + 3.0
         
     def _execute_measurement_task(self, warped):
         """执行相应的测量任务"""
