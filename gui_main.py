@@ -9,6 +9,9 @@ import queue
 import threading
 import logging
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from typing import List, Optional
 
 import cv2
 import numpy as np
@@ -16,12 +19,22 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from PIL import Image, ImageTk
 
-# 导入测量功能模块
-from test import (
-    find_and_warp_target, task_basic_shapes, task_find_smallest_square_YOLO,
-    recognize_digit_in_image, CAMERA_MATRIX, DIST_COEFFS, A4_PAPER_REAL_WIDTH_CM,
+# 导入视觉处理核心模块
+from vision_core import (
+    find_and_warp_target, CAMERA_MATRIX, DIST_COEFFS, A4_PAPER_REAL_WIDTH_CM,
     DISTANCE_CORRECTION_FACTOR, SIZE_CORRECTION_FACTOR, CAMERA_INDEX,
     FRAME_WIDTH, FRAME_HEIGHT
+)
+
+# 导入测量功能模块
+from test import (
+    task_basic_shapes, task_find_smallest_square_YOLO, recognize_digit_in_image
+)
+
+# 导入新的标准化测量模块
+from measurement_core import (
+    StandardizedMeasurement, MeasurementConfig,
+    perform_standardized_measurement, get_measurement_summary
 )
 
 # 导入电流传感器驱动
@@ -37,6 +50,11 @@ class Config:
     FRAME_RATE_MS = 33  # 1000 / FPS
     POWER_UPDATE_INTERVAL = 0.5  # 电流更新间隔(秒)
     MAX_ERROR_COUNT = 5
+
+    # 并行测量配置
+    MAX_WORKER_THREADS = 4  # 最大工作线程数
+    MEASUREMENT_TIMEOUT = 4.0  # 测量超时时间(秒)
+    FRAME_CHECK_INTERVAL = 0.05  # 帧检查间隔(秒) - 更频繁地检查新帧
     
     # 颜色配置
     COLORS = {
@@ -48,8 +66,164 @@ class Config:
         'warning': '#FF9800',
         'primary': '#2196F3',
         'secondary': '#607D8B',
-        'accent': '#9C27B0'
+        'accent': '#9C27B0',
+        # 状态颜色
+        'measuring': '#87CEEB',      # lightblue
+        'complete_success': '#90EE90',  # lightgreen
+        'partial_success': '#FFA500',   # orange
+        'failure': '#F08080',           # lightcoral
+        'ready': '#f0f0f0'              # 默认背景色
     }
+
+
+@dataclass
+class ParallelMeasurementTask:
+    """并行测量任务数据结构"""
+    task_id: int
+    frame: np.ndarray
+    timestamp: float
+    mode: str
+    target_number: Optional[str] = None
+
+
+@dataclass
+class ParallelMeasurementResult:
+    """并行测量结果数据结构"""
+    task_id: int
+    success: bool
+    distance_cm: Optional[float] = None
+    size_cm: Optional[float] = None
+    measurement_type: Optional[str] = None
+    timestamp: Optional[float] = None
+    error_message: Optional[str] = None
+
+
+class ParallelMeasurementManager:
+    """并行测量管理器"""
+
+    def __init__(self, max_workers: int = 4):
+        self.max_workers = max_workers
+        self.executor = None
+        self.active_tasks = {}
+        self.completed_results = []
+        self.task_counter = 0
+        self.lock = threading.Lock()
+
+    def start(self):
+        """启动线程池"""
+        if self.executor is None:
+            self.executor = ThreadPoolExecutor(max_workers=self.max_workers)
+            print(f"🔧 启动并行测量管理器，最大工作线程数: {self.max_workers}")
+
+    def stop(self):
+        """停止线程池"""
+        if self.executor is not None:
+            self.executor.shutdown(wait=False)
+            self.executor = None
+            print("🔧 停止并行测量管理器")
+
+    def submit_measurement(self, frame: np.ndarray, mode: str, target_number: Optional[str] = None) -> int:
+        """提交测量任务"""
+        if self.executor is None:
+            self.start()
+
+        with self.lock:
+            self.task_counter += 1
+            task_id = self.task_counter
+
+        task = ParallelMeasurementTask(
+            task_id=task_id,
+            frame=frame.copy(),  # 复制帧避免竞态条件
+            timestamp=time.time(),
+            mode=mode,
+            target_number=target_number
+        )
+
+        # 提交任务到线程池
+        future = self.executor.submit(self._execute_single_measurement, task)
+
+        with self.lock:
+            self.active_tasks[task_id] = future
+
+        return task_id
+
+    def _execute_single_measurement(self, task: ParallelMeasurementTask) -> ParallelMeasurementResult:
+        """执行单次测量（在工作线程中运行）"""
+        try:
+            # 导入测量函数（延迟导入避免循环依赖）
+            from measurement_core import StandardizedMeasurement, MeasurementConfig
+
+            # 创建测量引擎
+            config = MeasurementConfig(
+                min_valid_measurements=1,  # 单次测量
+                max_valid_measurements=1,
+                timeout_seconds=1.0,  # 单次测量超时
+                measurement_interval=0.1
+            )
+            measurement_engine = StandardizedMeasurement(config)
+
+            # 执行测量
+            result = measurement_engine.perform_single_measurement(
+                task.frame, task.mode, task.target_number
+            )
+
+            return ParallelMeasurementResult(
+                task_id=task.task_id,
+                success=result.success,
+                distance_cm=result.distance_cm,
+                size_cm=result.size_cm,
+                measurement_type=result.measurement_type,
+                timestamp=result.timestamp,
+                error_message=result.error_message
+            )
+
+        except Exception as e:
+            return ParallelMeasurementResult(
+                task_id=task.task_id,
+                success=False,
+                error_message=f"并行测量异常: {str(e)}",
+                timestamp=time.time()
+            )
+
+    def collect_completed_results(self) -> List[ParallelMeasurementResult]:
+        """收集已完成的测量结果"""
+        completed = []
+
+        with self.lock:
+            # 检查已完成的任务
+            completed_task_ids = []
+            for task_id, future in self.active_tasks.items():
+                if future.done():
+                    try:
+                        result = future.result()
+                        completed.append(result)
+                        completed_task_ids.append(task_id)
+                    except Exception as e:
+                        # 处理异常结果
+                        error_result = ParallelMeasurementResult(
+                            task_id=task_id,
+                            success=False,
+                            error_message=f"任务执行异常: {str(e)}",
+                            timestamp=time.time()
+                        )
+                        completed.append(error_result)
+                        completed_task_ids.append(task_id)
+
+            # 移除已完成的任务
+            for task_id in completed_task_ids:
+                del self.active_tasks[task_id]
+
+        return completed
+
+    def get_active_task_count(self) -> int:
+        """获取活跃任务数量"""
+        with self.lock:
+            return len(self.active_tasks)
+
+    def clear_results(self):
+        """清空结果"""
+        with self.lock:
+            self.completed_results.clear()
 
 
 class UIComponents:
@@ -106,6 +280,13 @@ class MeasurementGUI:
         self.max_power = 0.0
         self.power_monitoring = False
         self.ina219_monitor = None
+
+        # 并行测量相关
+        self.parallel_manager = ParallelMeasurementManager(Config.MAX_WORKER_THREADS)
+        self.parallel_measurement_active = False
+        self.parallel_results = []
+        self.last_processed_frame = None  # 记录上次处理的帧
+        self.frame_hash_history = set()  # 记录已处理帧的哈希值
         
     def _setup_components(self):
         """初始化所有组件"""
@@ -334,11 +515,11 @@ class MeasurementGUI:
                 self._force_reset_measurement_state()
                 return True
             else:
-                messagebox.showwarning("测量中", "正在测量中，请等待...")
+                print("⚠ 正在测量中，请等待...")
                 return False
 
         if self.current_frame is None:
-            messagebox.showerror("摄像头错误", "摄像头未准备就绪")
+            print("❌ 摄像头未准备就绪")
             return False
 
         return True
@@ -350,7 +531,7 @@ class MeasurementGUI:
         mode_name = UIComponents.MODE_NAMES.get(mode, mode)
         
         self.current_mode_label.config(text=f"当前模式: {mode_name}")
-        self.status_label.config(text=f"启动{mode_name}...")
+        self.status_label.config(text=f"启动{mode_name}...", bg=Config.COLORS['ready'], fg=Config.COLORS['text'])
         
     def _set_ocr_mode(self, number):
         """设置OCR模式"""
@@ -358,7 +539,7 @@ class MeasurementGUI:
         self.target_ocr_number = str(number)
         
         self.current_mode_label.config(text=f"当前模式: OCR识别数字{number}")
-        self.status_label.config(text=f"启动OCR识别数字{number}...")
+        self.status_label.config(text=f"启动OCR识别数字{number}...", bg=Config.COLORS['ready'], fg=Config.COLORS['text'])
         
     def _start_measurement_thread(self):
         """启动测量线程"""
@@ -379,7 +560,7 @@ class MeasurementGUI:
     def start_measurement(self):
         """开始测量（兼容旧接口）"""
         if self.current_mode is None:
-            messagebox.showwarning("未选择模式", "请点击一键测量按钮")
+            print("⚠ 未选择模式，请点击一键测量按钮")
             return
         self.one_click_measurement(self.current_mode)
     def _setup_result_display(self, parent):
@@ -504,12 +685,8 @@ class MeasurementGUI:
         self.camera_status_label.config(text=f"摄像头状态: {status}", fg=color)
         
     def _show_error_if_display_available(self, title, message):
-        """在有显示环境时显示错误对话框"""
-        try:
-            if 'DISPLAY' in os.environ:
-                messagebox.showerror(title, message)
-        except:
-            print("无法显示错误对话框，可能是无头模式")
+        """输出错误信息到控制台（移除弹窗）"""
+        print(f"❌ {title}: {message}")
     def _camera_loop(self):
         """摄像头循环读取"""
         while self.camera_running:
@@ -572,52 +749,161 @@ class MeasurementGUI:
     def start_measurement(self):
         """开始测量（兼容旧接口）"""
         if self.current_mode is None:
-            messagebox.showwarning("未选择模式", "请点击一键测量按钮")
+            print("⚠ 未选择模式，请点击一键测量按钮")
             return
         self.one_click_measurement(self.current_mode)
         
     def _perform_measurement(self):
-        """执行测量任务"""
+        """执行并行测量任务（多线程优化版本）"""
         try:
-            start_time = time.time()
-            self.root.after(0, lambda: self.status_label.config(text="正在测量..."))
+            self.root.after(0, lambda: self.status_label.config(text="正在执行并行测量...", bg=Config.COLORS['measuring'], fg=Config.COLORS['text']))
 
-            frame = self.current_frame.copy()
-
-            # 执行透视校正和目标检测
-            warped, pixel_width, vertices = find_and_warp_target(
-                frame, CAMERA_MATRIX, DIST_COEFFS, gui_mode=True
-            )
-
-            if warped is None:
-                self.root.after(0, self._measurement_failed, "未能检测到A4纸目标")
-                return
-
-            # 计算距离
-            distance = self._calculate_distance(pixel_width)
-
-            # 执行相应的测量任务
-            result = self._execute_measurement_task(warped)
-
-            measurement_time = time.time() - start_time
-
-            # 检查是否有错误
-            if isinstance(result, dict) and 'error' in result:
-                self.root.after(0, self._measurement_failed, result['error'])
-            elif result:
-                final_size = result['size_cm'] * SIZE_CORRECTION_FACTOR
-                self.root.after(0, self._measurement_success, distance, final_size, result, measurement_time)
-            else:
-                self.root.after(0, self._measurement_failed, "未能识别目标物")
+            # 启动并行测量
+            self._start_parallel_measurement()
 
         except Exception as e:
-            self.root.after(0, self._measurement_failed, f"测量错误: {str(e)}")
+            self.root.after(0, self._measurement_failed, f"并行测量错误: {str(e)}")
         finally:
-            # 测量完成，摄像头配置保持不变
-            # 确保在任何情况下都能复位测量状态
-            # 注意：这里不能直接设置，因为成功/失败处理函数会设置状态
-            # 只有在异常情况下才需要手动复位
+            # 确保测量状态能够正确复位
             pass
+
+    def _start_parallel_measurement(self):
+        """启动并行测量流程"""
+        self.parallel_measurement_active = True
+        self.parallel_results.clear()
+        self.parallel_manager.clear_results()
+        self.frame_hash_history.clear()  # 清空帧历史
+
+        # 启动并行管理器
+        self.parallel_manager.start()
+
+        # 记录开始时间
+        start_time = time.time()
+
+        print(f"🚀 开始并行测量，目标时间: {Config.MEASUREMENT_TIMEOUT}秒")
+        print(f"📋 只有检测到新帧时才会启动测量线程")
+
+        # 启动帧捕获和结果收集循环
+        self._parallel_measurement_loop(start_time)
+
+    def _parallel_measurement_loop(self, start_time: float):
+        """并行测量主循环"""
+        if not self.parallel_measurement_active:
+            return
+
+        current_time = time.time()
+        elapsed_time = current_time - start_time
+
+        # 检查超时
+        if elapsed_time >= Config.MEASUREMENT_TIMEOUT:
+            self._finish_parallel_measurement(start_time)
+            return
+
+        # 只有检测到新帧时才提交测量任务
+        if self.current_frame is not None and self._is_new_frame(self.current_frame):
+            # 限制并发任务数量
+            if self.parallel_manager.get_active_task_count() < Config.MAX_WORKER_THREADS:
+                task_id = self.parallel_manager.submit_measurement(
+                    self.current_frame, self.current_mode, self.target_ocr_number
+                )
+                print(f"📸 检测到新帧，提交测量任务 {task_id}")
+            else:
+                print(f"⏳ 检测到新帧，但工作线程已满 ({Config.MAX_WORKER_THREADS}个)")
+        elif self.current_frame is not None:
+            # 检测到重复帧，跳过
+            pass  # 不输出日志避免刷屏
+
+        # 收集已完成的结果
+        completed_results = self.parallel_manager.collect_completed_results()
+        for result in completed_results:
+            if result.success:
+                self.parallel_results.append(result)
+                print(f"✅ 完成测量任务 {result.task_id}: 距离 {result.distance_cm:.2f}cm, 尺寸 {result.size_cm:.2f}cm")
+            else:
+                print(f"❌ 测量任务 {result.task_id} 失败: {result.error_message}")
+
+        # 更新进度显示
+        valid_count = len(self.parallel_results)
+        active_count = self.parallel_manager.get_active_task_count()
+        progress_text = f"并行测量中... {valid_count}次有效测量, {active_count}个活跃任务 ({elapsed_time:.1f}s)"
+        self.root.after(0, lambda: self.status_label.config(text=progress_text, bg=Config.COLORS['measuring'], fg=Config.COLORS['text']))
+
+        # 继续循环（更频繁地检查新帧）
+        self.root.after(int(Config.FRAME_CHECK_INTERVAL * 1000), lambda: self._parallel_measurement_loop(start_time))
+
+    def _finish_parallel_measurement(self, start_time: float):
+        """完成并行测量"""
+        self.parallel_measurement_active = False
+        total_time = time.time() - start_time
+
+        # 等待剩余任务完成（最多等待1秒）
+        wait_start = time.time()
+        while self.parallel_manager.get_active_task_count() > 0 and (time.time() - wait_start) < 1.0:
+            completed_results = self.parallel_manager.collect_completed_results()
+            for result in completed_results:
+                if result.success:
+                    self.parallel_results.append(result)
+            time.sleep(0.1)
+
+        # 停止并行管理器
+        self.parallel_manager.stop()
+
+        # 处理最终结果
+        self._process_parallel_results(total_time)
+
+    def _process_parallel_results(self, total_time: float):
+        """处理并行测量的最终结果"""
+        valid_count = len(self.parallel_results)
+
+        print(f"📊 并行测量完成: {valid_count}次有效测量，耗时 {total_time:.2f}秒")
+
+        if valid_count == 0:
+            # 没有有效测量
+            self.root.after(0, self._measurement_failed, f"并行测量失败: 在{total_time:.2f}秒内未获得任何有效测量")
+            return
+
+        # 计算统计结果
+        distances = [r.distance_cm for r in self.parallel_results]
+        sizes = [r.size_cm for r in self.parallel_results]
+
+        avg_distance = sum(distances) / len(distances)
+        avg_size = sum(sizes) / len(sizes)
+
+        distance_std = (sum([(d - avg_distance)**2 for d in distances]) / len(distances))**0.5 if len(distances) > 1 else 0.0
+        size_std = (sum([(s - avg_size)**2 for s in sizes]) / len(sizes))**0.5 if len(sizes) > 1 else 0.0
+
+        measurement_type = self.parallel_results[0].measurement_type if self.parallel_results else 'unknown'
+
+        # 创建兼容的结果对象
+        from measurement_core import AggregatedResult, MeasurementResult
+
+        # 转换并行结果为标准格式
+        measurements = []
+        for pr in self.parallel_results:
+            mr = MeasurementResult(
+                success=pr.success,
+                distance_cm=pr.distance_cm,
+                size_cm=pr.size_cm,
+                measurement_type=pr.measurement_type,
+                timestamp=pr.timestamp
+            )
+            measurements.append(mr)
+
+        result = AggregatedResult(
+            success=True,
+            valid_count=valid_count,
+            total_attempts=valid_count,  # 在并行模式下，尝试次数等于有效次数
+            avg_distance_cm=avg_distance,
+            avg_size_cm=avg_size,
+            distance_std=distance_std,
+            size_std=size_std,
+            measurement_type=measurement_type,
+            total_time_seconds=total_time,
+            measurements=measurements
+        )
+
+        # 使用现有的成功处理函数
+        self.root.after(0, self._measurement_success_standardized, result)
             
     def _calculate_distance(self, pixel_width):
         """计算距离"""
@@ -653,26 +939,63 @@ class MeasurementGUI:
             # 捕获模型加载或其他错误
             return {'error': f"测量任务执行失败: {str(e)}"}
 
+    def _measurement_success_standardized(self, result):
+        """标准化测量成功处理"""
+        self.distance_label.config(text=f"{result.avg_distance_cm:.2f} cm")
+        self.size_label.config(text=f"{result.avg_size_cm:.2f} cm")
+        self.type_label.config(text=result.measurement_type or '--')
+        self.time_label.config(text=f"{result.total_time_seconds:.2f} s")
+
+        current_time = datetime.now().strftime("%H:%M:%S")
+
+        # 检查是否为部分成功
+        from measurement_core import MeasurementConfig
+        config = MeasurementConfig()
+        is_partial = result.valid_count < config.min_valid_measurements
+
+        if is_partial:
+            status_text = f"部分成功 ({result.valid_count}次有效测量，不足{config.min_valid_measurements}次) - {current_time}"
+            # 使用橙色背景表示部分成功
+            self.status_label.config(text=status_text, bg=Config.COLORS['partial_success'], fg='white')
+        else:
+            status_text = f"完全成功 ({result.valid_count}次有效测量) - {current_time}"
+            # 使用绿色背景表示完全成功
+            self.status_label.config(text=status_text, bg=Config.COLORS['complete_success'], fg=Config.COLORS['text'])
+
+        self.measuring = False
+        self.measurement_start_time = None
+
+        # 显示详细结果
+        summary = get_measurement_summary(result)
+        print(f"GUI测量完成: {summary}")
+
+        # 移除弹窗，只在控制台输出详细信息
+        if is_partial:
+            print(f"⚠ 测量部分成功：仅获得 {result.valid_count} 次有效测量（目标: {config.min_valid_measurements}次）")
+            print(f"   结果可能不够稳定，当前结果：距离 {result.avg_distance_cm:.2f}cm，尺寸 {result.avg_size_cm:.2f}cm")
+        elif result.total_time_seconds > 5.0:
+            print(f"⚠ 测量时间 {result.total_time_seconds:.2f}s 超过5秒要求")
+
     def _measurement_success(self, distance, size, result, measurement_time):
-        """测量成功处理"""
+        """测量成功处理（兼容旧接口）"""
         self.distance_label.config(text=f"{distance:.2f} cm")
         self.size_label.config(text=f"{size:.2f} cm")
         self.type_label.config(text=result.get('type', '--'))
         self.time_label.config(text=f"{measurement_time:.2f} s")
-        
+
         current_time = datetime.now().strftime("%H:%M:%S")
-        self.status_label.config(text=f"测量完成 ({current_time})")
-        
+        self.status_label.config(text=f"测量完成 ({current_time})", bg=Config.COLORS['complete_success'], fg=Config.COLORS['text'])
+
         self.measuring = False
         self.measurement_start_time = None
 
         if measurement_time > 5.0:
-            messagebox.showwarning("测量时间", f"测量时间 {measurement_time:.2f}s 超过5秒要求")
+            print(f"⚠ 测量时间 {measurement_time:.2f}s 超过5秒要求")
             
     def _measurement_failed(self, error_msg):
         """测量失败处理"""
-        self.status_label.config(text=f"测量失败: {error_msg}")
-        messagebox.showerror("测量失败", error_msg)
+        self.status_label.config(text=f"测量失败: {error_msg}", bg=Config.COLORS['failure'], fg='white')
+        print(f"❌ 测量失败: {error_msg}")
         self.measuring = False
         self.measurement_start_time = None
 
@@ -680,8 +1003,59 @@ class MeasurementGUI:
         """强制复位测量状态 - 用于异常情况"""
         self.measuring = False
         self.measurement_start_time = None
-        self.status_label.config(text="就绪")
+        self.parallel_measurement_active = False
+        self.parallel_manager.stop()
+        self.status_label.config(text="就绪", bg=Config.COLORS['ready'], fg=Config.COLORS['text'])
         print("测量状态已强制复位")
+
+    def _is_new_frame(self, frame: np.ndarray) -> bool:
+        """检查是否为新帧（避免重复处理相同帧）"""
+        if frame is None:
+            return False
+
+        # 计算帧的简单哈希值（使用帧的一小部分来提高效率）
+        # 取帧的中心区域的一小块进行哈希计算
+        h, w = frame.shape[:2]
+        center_region = frame[h//4:3*h//4:10, w//4:3*w//4:10]  # 采样中心区域
+        frame_hash = hash(center_region.tobytes())
+
+        # 检查是否为新帧
+        if frame_hash in self.frame_hash_history:
+            return False
+
+        # 添加到历史记录（保持历史记录大小合理）
+        self.frame_hash_history.add(frame_hash)
+        if len(self.frame_hash_history) > 50:  # 保留最近50帧的记录
+            # 移除最旧的记录（简单实现：清空一半）
+            old_hashes = list(self.frame_hash_history)[:25]
+            for old_hash in old_hashes:
+                self.frame_hash_history.discard(old_hash)
+
+        return True
+
+    def cleanup(self):
+        """清理资源"""
+        print("🧹 开始清理GUI资源...")
+
+        # 停止并行测量
+        self.parallel_measurement_active = False
+        if hasattr(self, 'parallel_manager'):
+            self.parallel_manager.stop()
+
+        # 停止摄像头
+        self.camera_running = False
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
+
+        # 停止电流监控
+        self.power_monitoring = False
+
+        # 清理帧历史
+        if hasattr(self, 'frame_hash_history'):
+            self.frame_hash_history.clear()
+
+        print("✅ GUI资源清理完成")
     def _start_power_monitoring(self):
         """启动电流功率监测"""
         self.power_monitoring = True
